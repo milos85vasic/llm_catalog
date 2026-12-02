@@ -1,0 +1,132 @@
+# Movie Catalog Utility — Runtime Configuration (EXAMPLE TEMPLATE)
+# Copy this file to config.yaml and fill in your own values.
+# config.yaml is git-ignored — never commit real credentials.
+
+# ---------------------------------------------------------------------------
+# Endpoints to scan (one or more). All are merged into a single catalogue.
+# ---------------------------------------------------------------------------
+endpoints:
+  - id: "synology-home"
+    name: "Synology NAS — Movies"
+    type: "smv"                       # smv | ftp | nfs | https | webdav
+    root: "smb://synology4.local/data18/Филмови"
+    username: "reader"
+    password: "CHANGE_ME"
+    domain: ""
+    workgroup: ""
+    port: 445
+    timeout_seconds: 30
+    max_concurrent_listings: 8
+
+# ---------------------------------------------------------------------------
+# Database
+# ---------------------------------------------------------------------------
+database:
+  path: "./data/movie_catalog.sqlite"
+  wal_mode: true
+  max_open_connections: 1
+  max_idle_connections: 1
+
+# ---------------------------------------------------------------------------
+# Assets (covers, thumbnails, frames). These ARE git-versioned.
+# ---------------------------------------------------------------------------
+assets:
+  root: "./assets"
+  covers_dir: "covers"
+  thumbnails_dir: "thumbnails"
+  frames_dir: "frames"
+  thumbnail_low_height: 180
+  thumbnail_high_height: 720
+  thumbnail_quality: 85
+  thumbnail_format: "jpg"
+  generate_video_thumbnails: true
+  frame_sample_interval_seconds: 30
+
+# ---------------------------------------------------------------------------
+# Scanner
+# ---------------------------------------------------------------------------
+scanner:
+  worker_count: 8
+  root_division_depth: 3
+  skip_unchanged: true
+  hash_algorithm: "sha256"
+  video_extensions:
+    - ".mkv"
+    - ".mp4"
+    - ".avi"
+    - ".mov"
+    - ".wmv"
+    - ".flv"
+    - ".mpeg"
+    - ".mpg"
+    - ".m4v"
+    - ".ts"
+    - ".m2ts"
+  subtitle_extensions:
+    - ".srt"
+    - ".sub"
+    - ".ass"
+    - ".ssa"
+    - ".vtt"
+    - ".idx"
+    - ".sup"
+
+# ---------------------------------------------------------------------------
+# TMDB (The Movie Database) — primary free movie metadata source
+# ---------------------------------------------------------------------------
+tmdb:
+  api_key: "YOUR_TMDB_API_KEY"
+  api_read_access_token: "YOUR_TMDB_READ_ACCESS_TOKEN"
+  base_url: "https://api.themoviedb.org/3"
+  image_base_url: "https://image.tmdb.org/t/p"
+  timeout_seconds: 15
+  rate_limit_per_second: 4
+  enable_omdb_fallback: true
+
+# ---------------------------------------------------------------------------
+# OMDB — secondary free movie metadata source (fallback)
+# ---------------------------------------------------------------------------
+omdb:
+  api_key: "YOUR_OMDB_API_KEY"
+  base_url: "https://www.omdbapi.com/"
+  timeout_seconds: 15
+  rate_limit_per_second: 1
+
+# ---------------------------------------------------------------------------
+# LLM — configurable provider chain, sorted by preference (top first)
+# ---------------------------------------------------------------------------
+llm:
+  config_path: "./llm.yaml"
+  sequential: true
+  max_concurrent: 1
+  timeout_seconds: 60
+  max_retries: 2
+  only_on_ambiguous: true
+
+# ---------------------------------------------------------------------------
+# OpenCV — deterministic cross-check for ambiguous content
+# ---------------------------------------------------------------------------
+opencv:
+  enabled: true
+  library_path: ""
+  extract_frames: true
+  frames_per_video: 5
+  deterministic_threshold: 0.85
+
+# ---------------------------------------------------------------------------
+# Rescan / change detection
+# ---------------------------------------------------------------------------
+rescan:
+  full_rescan_hours: 0
+  detect_changes: true
+  state_file: "./data/scan_state.json"
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+logging:
+  level: "info"
+  format: "text"
+  output: "./logs/catalog.log"
+  rotate_max_size_mb: 100
+  rotate_max_backups: 5

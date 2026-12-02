@@ -1,0 +1,58 @@
+# Compiled Go binaries
+catalog
+catalog-scan
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Build output
+bin/
+dist/
+build/
+
+# Local configuration files (contain credentials — DO NOT COMMIT)
+config.yaml
+config.yml
+config.json
+llm.yaml
+llm.yml
+llm.json
+*.local.yaml
+*.local.yml
+*.local.json
+.env
+.env.*
+
+# Go module cache
+vendor/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Test coverage
+coverage.out
+coverage.html
+
+# Logs
+*.log
+logs/
+
+# SQLite databases
+*.sqlite
+*.sqlite3
+*.db
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# macOS
+._*
