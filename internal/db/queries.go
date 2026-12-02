@@ -44,15 +44,15 @@ type VersionRow struct {
 
 // SubtitleRow represents a subtitle file matched to one or more versions.
 type SubtitleRow struct {
-	ID             int64
-	VersionID      int64
-	MovieID        int64
-	Language       string
-	Path           string
-	Format         string
-	CreatedAt      string
+	ID              int64
+	VersionID       int64
+	MovieID         int64
+	Language        string
+	Path            string
+	Format          string
+	CreatedAt       string
 	MatchConfidence float64
-	MatchReason    string
+	MatchReason     string
 }
 
 // UpsertMovieTx inserts or updates a canonical movie within an existing transaction.
