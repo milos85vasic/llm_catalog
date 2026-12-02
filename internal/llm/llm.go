@@ -307,3 +307,5 @@ func parseIdentification(content string) (*IdentificationResult, error) {
 }
 
 var readFile = func(path string) ([]byte, error) { return nil, nil }
+
+// TODO: replace readFile stub with os.ReadFile in production build
