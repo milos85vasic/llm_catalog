@@ -101,6 +101,46 @@ sqlite3 data/movie_catalog.sqlite "SELECT * FROM movies LIMIT 10;"
 sqlite3 data/movie_catalog.sqlite "SELECT canonical_title, total_versions FROM movies ORDER BY total_versions DESC;"
 ```
 
+## Phase 2 — HTTP API Server (Client Applications)
+
+The Phase 2 API server reads from the SQLite catalogue and serves cover images with on-the-fly resizing for 4k/8k backgrounds.
+
+### Build and Run
+
+```bash
+# Build
+go build -o bin/api ./cmd/api
+
+# Run
+./bin/api
+# Server listens on :8080
+```
+
+### Endpoints
+
+| Endpoint | Description |
+|---|---|
+| `GET /health` | Health check |
+| `GET /api/movies?limit=50&offset=0` | List movies (paginated) |
+| `GET /api/movies/{id}` | Get movie detail with all versions |
+| `GET /api/versions/{id}` | Get a single version |
+| `GET /api/search?q=terminator&limit=10` | Search movies by title or plot |
+| `GET /api/covers/{version_id}?size=w500` | Serve cover (original or resized) |
+| `GET /api/thumbnails/{version_id}/low` | Serve low-res thumbnail |
+| `GET /api/thumbnails/{version_id}/high` | Serve high-res thumbnail |
+
+### Cover Resizing
+
+Covers are stored at `original` resolution (from TMDB `original` poster size). Clients can request a resized version via the `size` query parameter:
+
+```
+GET /api/covers/42?size=w500   # 500px wide, auto height
+GET /api/covers/42?size=w1000  # 1000px wide, auto height
+GET /api/covers/42?size=original  # Full-resolution original
+```
+
+Resized covers are cached in memory for the server lifetime.
+
 ## LLM Provider Chain
 
 Edit `llm.yaml` to configure providers sorted by quality (highest first):
