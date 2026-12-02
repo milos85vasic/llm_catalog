@@ -1,0 +1,626 @@
+package v1
+
+import (
+	"database/sql"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+)
+
+// MovieListItem represents a movie in list responses.
+type MovieListItem struct {
+	ID                  int64   `json:"id"`
+	CanonicalTitle      string  `json:"canonical_title"`
+	Year                int     `json:"year"`
+	TMDBID              int     `json:"tmdb_id"`
+	IMDBID              string  `json:"imdb_id"`
+	TotalVersions       int     `json:"total_versions"`
+	Plot                string  `json:"plot"`
+	PosterPath          string  `json:"poster_path"`
+	BackdropPath        string  `json:"backdrop_path"`
+	ScoreIMDB           float64 `json:"score_imdb"`
+	ScoreRottenTomatoes int     `json:"score_rotten_tomatoes"`
+	ScoreMetacritic   int     `json:"score_metacritic"`
+	EnrichmentStatus    string  `json:"enrichment_status"`
+}
+
+// VersionInfo represents a version in responses.
+type VersionInfo struct {
+	ID                 int64   `json:"id"`
+	MovieID            int64   `json:"movie_id"`
+	EndpointID         string  `json:"endpoint_id"`
+	DirectoryPath      string  `json:"directory_path"`
+	FilePath           string  `json:"file_path"`
+	RemoteURL          string  `json:"remote_url"`
+	Quality            string  `json:"quality"`
+	QualityLabel       string  `json:"quality_label"`
+	QualityScore       int     `json:"quality_score"`
+	SubtitleLanguages  string  `json:"subtitle_languages"`
+	CoverPath          string  `json:"cover_path"`
+	ThumbnailLowPath   string  `json:"thumbnail_low_path"`
+	ThumbnailHighPath  string  `json:"thumbnail_high_path"`
+	FramePaths         string  `json:"frame_paths"`
+	VideoCodec         string  `json:"video_codec"`
+	VideoProfile       string  `json:"video_profile"`
+	VideoBitrate       int64   `json:"video_bitrate"`
+	VideoFramerate     float64 `json:"video_framerate"`
+	VideoResolution    string  `json:"video_resolution"`
+	VideoHDR           string  `json:"video_hdr"`
+	ContainerFormat    string  `json:"container_format"`
+	OverallBitrate     int64   `json:"overall_bitrate"`
+	DurationSeconds    float64 `json:"duration_seconds"`
+	Fingerprint        string  `json:"fingerprint"`
+	ProcessingStatus   string  `json:"processing_status"`
+	AnalyzedAt         string  `json:"analyzed_at"`
+}
+
+// StreamInfo represents a stream in responses.
+type StreamInfo struct {
+	Index           int     `json:"index"`
+	StreamType      string  `json:"stream_type"`
+	CodecName       string  `json:"codec_name"`
+	CodecLongName   string  `json:"codec_long_name"`
+	Profile         string  `json:"profile"`
+	Level           string  `json:"level"`
+	Width           int     `json:"width"`
+	Height          int     `json:"height"`
+	Bitrate         int64   `json:"bitrate"`
+	Framerate       float64 `json:"framerate"`
+	Channels        int     `json:"channels"`
+	ChannelLayout   string  `json:"channel_layout"`
+	SampleRate      int     `json:"sample_rate"`
+	Language        string  `json:"language"`
+	Title           string  `json:"title"`
+	DefaultTrack    bool    `json:"default_track"`
+	ForcedTrack     bool    `json:"forced_track"`
+	HearingImpaired bool    `json:"hearing_impaired"`
+	PixFmt          string  `json:"pix_fmt"`
+	ColorSpace      string  `json:"color_space"`
+	ColorPrimaries  string  `json:"color_primaries"`
+	ColorTransfer   string  `json:"color_transfer"`
+	HDRType         string  `json:"hdr_type"`
+	DurationSeconds float64 `json:"duration_seconds"`
+}
+
+// CastMember represents a cast member.
+type CastMember struct {
+	Name        string `json:"name"`
+	Character   string `json:"character"`
+	Order       int    `json:"order"`
+	ProfilePath string `json:"profile_path"`
+}
+
+// CrewMember represents a crew member.
+type CrewMember struct {
+	Name        string `json:"name"`
+	Department  string `json:"department"`
+	Job         string `json:"job"`
+	ProfilePath string `json:"profile_path"`
+}
+
+// MovieDetail represents a full movie with versions.
+type MovieDetail struct {
+	ID                   int64   `json:"id"`
+	CanonicalTitle       string   `json:"canonical_title"`
+	OriginalTitle        string   `json:"original_title"`
+	Year                 int      `json:"year"`
+	TMDBID               int      `json:"tmdb_id"`
+	IMDBID               string   `json:"imdb_id"`
+	Plot                 string   `json:"plot"`
+	Tagline              string   `json:"tagline"`
+	Language             string   `json:"language"`
+	OriginCountry        []string `json:"origin_country"`
+	Genres               []string `json:"genres"`
+	Keywords             []string `json:"keywords"`
+	Cast                 []CastMember   `json:"cast"`
+	Crew                 []CrewMember   `json:"crew"`
+	Actors               string   `json:"actors"`
+	ScoreIMDB            float64  `json:"score_imdb"`
+	ScoreRottenTomatoes  int      `json:"score_rotten_tomatoes"`
+	ScoreMetacritic    int      `json:"score_metacritic"`
+	ScoreTMDb            float64  `json:"score_tmdb"`
+	Runtime              int      `json:"runtime"`
+	Certification        string   `json:"certification"`
+	PosterPath           string   `json:"poster_path"`
+	BackdropPath         string   `json:"backdrop_path"`
+	LogoPath             string   `json:"logo_path"`
+	ClearartPath         string   `json:"clearart_path"`
+	DiscartPath          string   `json:"discart_path"`
+	ReleaseDate          string   `json:"release_date"`
+	TotalVersions        int      `json:"total_versions"`
+	EnrichmentStatus     string   `json:"enrichment_status"`
+	EnrichmentVersion    int      `json:"enrichment_version"`
+	LastEnrichedAt       string   `json:"last_enriched_at"`
+	EnrichmentSources    []string `json:"enrichment_sources"`
+	Versions             []VersionInfo `json:"versions"`
+}
+
+// CatalogStats represents catalogue statistics.
+type CatalogStats struct {
+	MovieCount       int `json:"movie_count"`
+	VersionCount     int `json:"version_count"`
+	CompleteMovies   int `json:"complete_movies"`
+	IncompleteMovies int `json:"incomplete_movies"`
+	CompleteVersions int `json:"complete_versions"`
+	IncompleteVersions int `json:"incomplete_versions"`
+	MissingCovers    int `json:"missing_covers"`
+	MissingPosters   int `json:"missing_posters"`
+	APIKeysConfigured int `json:"api_keys_configured"`
+}
+
+// HandleListMovies returns paginated list of movies.
+func HandleListMovies(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		limit, _ := strconv.Atoi(c.Query("limit"))
+		if limit <= 0 {
+			limit = 50
+		}
+		offset, _ := strconv.Atoi(c.Query("offset"))
+		if offset < 0 {
+			offset = 0
+		}
+
+		rows, err := database.Query(
+			`SELECT id, canonical_title, year, tmdb_id, imdb_id, total_versions, plot,
+			 poster_path, backdrop_path, score_imdb, score_rotten_tomatoes, score_metacritic,
+			 enrichment_status
+			 FROM movies ORDER BY canonical_title LIMIT ? OFFSET ?`,
+			limit, offset,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		defer rows.Close()
+
+		var movies []MovieListItem
+		for rows.Next() {
+			var m MovieListItem
+			if err := rows.Scan(&m.ID, &m.CanonicalTitle, &m.Year, &m.TMDBID, &m.IMDBID,
+				&m.TotalVersions, &m.Plot, &m.PosterPath, &m.BackdropPath,
+				&m.ScoreIMDB, &m.ScoreRottenTomatoes, &m.ScoreMetacritic, &m.EnrichmentStatus); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			movies = append(movies, m)
+		}
+
+		c.JSON(http.StatusOK, gin.H{
+			"movies": movies,
+			"count":  len(movies),
+			"limit":  limit,
+			"offset": offset,
+		})
+	}
+}
+
+// HandleGetMovie returns full details for a movie.
+func HandleGetMovie(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		idStr := c.Param("id")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid movie id"})
+			return
+		}
+
+		var m MovieDetail
+		var genresJSON, keywordsJSON, castJSON, crewJSON, enrichmentSourcesJSON string
+		err = database.QueryRow(
+			`SELECT id, canonical_title, original_title, year, tmdb_id, imdb_id, plot, tagline,
+			 language, genres, keywords, cast, crew, actors, score_imdb, score_rotten_tomatoes,
+			 score_metacritic, score_tmdb, runtime, certification, release_date, poster_path,
+			 backdrop_path, logo_path, clearart_path, discart_path, total_versions,
+			 enrichment_status, enrichment_version, last_enriched_at, enrichment_sources
+			 FROM movies WHERE id = ?`,
+			id,
+		).Scan(&m.ID, &m.CanonicalTitle, &m.OriginalTitle, &m.Year, &m.TMDBID, &m.IMDBID,
+			&m.Plot, &m.Tagline, &m.Language, &genresJSON, &keywordsJSON, &castJSON, &crewJSON,
+			&m.Actors, &m.ScoreIMDB, &m.ScoreRottenTomatoes, &m.ScoreMetacritic,
+			&m.ScoreTMDb, &m.Runtime, &m.Certification, &m.ReleaseDate, &m.PosterPath,
+			&m.BackdropPath, &m.LogoPath, &m.ClearartPath, &m.DiscartPath, &m.TotalVersions,
+			&m.EnrichmentStatus, &m.EnrichmentVersion, &m.LastEnrichedAt,
+			&enrichmentSourcesJSON,
+		)
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusNotFound, gin.H{"error": "movie not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		// Parse JSON fields from SQLite text columns
+		if err := json.Unmarshal([]byte(genresJSON), &m.Genres); err != nil {
+			m.Genres = []string{}
+		}
+		if err := json.Unmarshal([]byte(keywordsJSON), &m.Keywords); err != nil {
+			m.Keywords = []string{}
+		}
+		if err := json.Unmarshal([]byte(castJSON), &m.Cast); err != nil {
+			m.Cast = []CastMember{}
+		}
+		if err := json.Unmarshal([]byte(crewJSON), &m.Crew); err != nil {
+			m.Crew = []CrewMember{}
+		}
+		if err := json.Unmarshal([]byte(enrichmentSourcesJSON), &m.EnrichmentSources); err != nil {
+			m.EnrichmentSources = []string{}
+		}
+
+		// Get versions
+		rows, err := database.Query(
+			`SELECT id, movie_id, endpoint_id, directory_path, file_path, remote_url,
+			 quality, quality_label, quality_score, subtitle_languages, cover_path,
+			 thumbnail_low_path, thumbnail_high_path, frame_paths, video_codec,
+			 video_profile, video_bitrate, video_framerate, video_resolution, video_hdr,
+			 container_format, overall_bitrate, duration_seconds, fingerprint,
+			 processing_status, analyzed_at
+			 FROM movie_versions WHERE movie_id = ? ORDER BY file_path`,
+			id,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var v VersionInfo
+			if err := rows.Scan(&v.ID, &v.MovieID, &v.EndpointID, &v.DirectoryPath,
+				&v.FilePath, &v.RemoteURL, &v.Quality, &v.QualityLabel, &v.QualityScore,
+				&v.SubtitleLanguages, &v.CoverPath, &v.ThumbnailLowPath, &v.ThumbnailHighPath,
+				&v.FramePaths, &v.VideoCodec, &v.VideoProfile, &v.VideoBitrate,
+				&v.VideoFramerate, &v.VideoResolution, &v.VideoHDR, &v.ContainerFormat,
+				&v.OverallBitrate, &v.DurationSeconds, &v.Fingerprint, &v.ProcessingStatus,
+				&v.AnalyzedAt,
+			); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			m.Versions = append(m.Versions, v)
+		}
+
+		c.JSON(http.StatusOK, m)
+	}
+}
+
+// HandleGetMovieVersions returns versions for a movie.
+func HandleGetMovieVersions(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		idStr := c.Param("id")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid movie id"})
+			return
+		}
+
+		rows, err := database.Query(
+			`SELECT id, movie_id, endpoint_id, directory_path, file_path, remote_url,
+			 quality, quality_label, quality_score, subtitle_languages, cover_path,
+			 thumbnail_low_path, thumbnail_high_path, frame_paths, video_codec,
+			 video_profile, video_bitrate, video_framerate, video_resolution, video_hdr,
+			 container_format, overall_bitrate, duration_seconds, fingerprint,
+			 processing_status, analyzed_at
+			 FROM movie_versions WHERE movie_id = ? ORDER BY file_path`,
+			id,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		defer rows.Close()
+
+		var versions []VersionInfo
+		for rows.Next() {
+			var v VersionInfo
+			if err := rows.Scan(&v.ID, &v.MovieID, &v.EndpointID, &v.DirectoryPath,
+				&v.FilePath, &v.RemoteURL, &v.Quality, &v.QualityLabel, &v.QualityScore,
+				&v.SubtitleLanguages, &v.CoverPath, &v.ThumbnailLowPath, &v.ThumbnailHighPath,
+				&v.FramePaths, &v.VideoCodec, &v.VideoProfile, &v.VideoBitrate,
+				&v.VideoFramerate, &v.VideoResolution, &v.VideoHDR, &v.ContainerFormat,
+				&v.OverallBitrate, &v.DurationSeconds, &v.Fingerprint, &v.ProcessingStatus,
+				&v.AnalyzedAt,
+			); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			versions = append(versions, v)
+		}
+
+		c.JSON(http.StatusOK, gin.H{
+			"versions": versions,
+			"count":    len(versions),
+		})
+	}
+}
+
+// HandleGetVersion returns a single version.
+func HandleGetVersion(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		idStr := c.Param("id")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid version id"})
+			return
+		}
+
+		var v VersionInfo
+		err = database.QueryRow(
+			`SELECT id, movie_id, endpoint_id, directory_path, file_path, remote_url,
+			 quality, quality_label, quality_score, subtitle_languages, cover_path,
+			 thumbnail_low_path, thumbnail_high_path, frame_paths, video_codec,
+			 video_profile, video_bitrate, video_framerate, video_resolution, video_hdr,
+			 container_format, overall_bitrate, duration_seconds, fingerprint,
+			 processing_status, analyzed_at
+			 FROM movie_versions WHERE id = ?`,
+			id,
+		).Scan(&v.ID, &v.MovieID, &v.EndpointID, &v.DirectoryPath,
+			&v.FilePath, &v.RemoteURL, &v.Quality, &v.QualityLabel, &v.QualityScore,
+			&v.SubtitleLanguages, &v.CoverPath, &v.ThumbnailLowPath, &v.ThumbnailHighPath,
+			&v.FramePaths, &v.VideoCodec, &v.VideoProfile, &v.VideoBitrate,
+			&v.VideoFramerate, &v.VideoResolution, &v.VideoHDR, &v.ContainerFormat,
+			&v.OverallBitrate, &v.DurationSeconds, &v.Fingerprint, &v.ProcessingStatus,
+			&v.AnalyzedAt,
+		)
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusNotFound, gin.H{"error": "version not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		c.JSON(http.StatusOK, v)
+	}
+}
+
+// HandleGetVersionStreams returns streams for a version.
+func HandleGetVersionStreams(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		idStr := c.Param("id")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid version id"})
+			return
+		}
+
+		rows, err := database.Query(
+			`SELECT stream_index, stream_type, codec_name, codec_long_name, profile, level,
+			 width, height, bitrate, framerate, channels, channel_layout, sample_rate,
+			 language, title, default_track, forced_track, hearing_impaired,
+			 pix_fmt, color_space, color_primaries, color_transfer, hdr_type,
+			 duration_seconds, tags
+			 FROM video_streams WHERE version_id = ? ORDER BY stream_type, stream_index`,
+			id,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		defer rows.Close()
+
+		var streams []StreamInfo
+		for rows.Next() {
+			var s StreamInfo
+			var tags string
+			if err := rows.Scan(&s.Index, &s.StreamType, &s.CodecName, &s.CodecLongName,
+				&s.Profile, &s.Level, &s.Width, &s.Height, &s.Bitrate, &s.Framerate,
+				&s.Channels, &s.ChannelLayout, &s.SampleRate, &s.Language, &s.Title,
+				&s.DefaultTrack, &s.ForcedTrack, &s.HearingImpaired, &s.PixFmt,
+				&s.ColorSpace, &s.ColorPrimaries, &s.ColorTransfer, &s.HDRType,
+				&s.DurationSeconds, &tags,
+			); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			streams = append(streams, s)
+		}
+
+		c.JSON(http.StatusOK, gin.H{
+			"streams": streams,
+			"count":   len(streams),
+		})
+	}
+}
+
+// HandleSearchMovies searches movies by query.
+func HandleSearchMovies(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		q := c.Query("q")
+		if q == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "missing query parameter q"})
+			return
+		}
+		limit, _ := strconv.Atoi(c.Query("limit"))
+		if limit <= 0 {
+			limit = 20
+		}
+
+		like := "%" + q + "%"
+		rows, err := database.Query(
+			`SELECT id, canonical_title, year, tmdb_id, imdb_id, total_versions, plot,
+			 poster_path, backdrop_path, score_imdb, score_rotten_tomatoes, score_metacritic,
+			 enrichment_status
+			 FROM movies WHERE canonical_title LIKE ? OR plot LIKE ?
+			 ORDER BY canonical_title LIMIT ?`,
+			like, like, limit,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		defer rows.Close()
+
+		var movies []MovieListItem
+		for rows.Next() {
+			var m MovieListItem
+			if err := rows.Scan(&m.ID, &m.CanonicalTitle, &m.Year, &m.TMDBID, &m.IMDBID,
+				&m.TotalVersions, &m.Plot, &m.PosterPath, &m.BackdropPath,
+				&m.ScoreIMDB, &m.ScoreRottenTomatoes, &m.ScoreMetacritic, &m.EnrichmentStatus); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			movies = append(movies, m)
+		}
+
+		c.JSON(http.StatusOK, gin.H{
+			"query":  q,
+			"movies": movies,
+			"count":  len(movies),
+		})
+	}
+}
+
+// HandleCover serves cover artwork for a movie.
+func HandleCover(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		idStr := c.Param("movie_id")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid movie id"})
+			return
+		}
+
+		var coverPath string
+		err = database.QueryRow(
+			`SELECT cover_path FROM movies WHERE id = ? AND cover_path != ''`,
+			id,
+		).Scan(&coverPath)
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusNotFound, gin.H{"error": "no cover for this movie"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		c.File(coverPath)
+	}
+}
+
+// HandleArtwork serves artwork (logo, clearart, discart) for a movie.
+func HandleArtwork(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		idStr := c.Param("movie_id")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid movie id"})
+			return
+		}
+		artType := c.Param("type")
+
+		var path string
+		switch artType {
+		case "logo":
+			err = database.QueryRow(`SELECT logo_path FROM movies WHERE id = ? AND logo_path != ''`, id).Scan(&path)
+		case "clearart":
+			err = database.QueryRow(`SELECT clearart_path FROM movies WHERE id = ? AND clearart_path != ''`, id).Scan(&path)
+		case "discart":
+			err = database.QueryRow(`SELECT discart_path FROM movies WHERE id = ? AND discart_path != ''`, id).Scan(&path)
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid art type"})
+			return
+		}
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusNotFound, gin.H{"error": "no artwork for this movie"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		c.File(path)
+	}
+}
+
+// HandleReprocessMovie triggers re-processing of an individual movie.
+func HandleReprocessMovie(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		idStr := c.Param("id")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid movie id"})
+			return
+		}
+
+		// Get versions for this movie
+		rows, err := database.Query(
+			`SELECT id FROM movie_versions WHERE movie_id = ?`,
+			id,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		defer rows.Close()
+
+		var versionIDs []int64
+		for rows.Next() {
+			var vid int64
+			if err := rows.Scan(&vid); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			versionIDs = append(versionIDs, vid)
+
+			// Reset processing status to pending
+			_, err = database.Exec(
+				`UPDATE movie_versions SET processing_status = 'pending', analyzed_at = '' WHERE id = ?`,
+				vid,
+			)
+			if err != nil {
+				slog.Warn("failed to reset processing status", "version_id", vid, "error", err)
+			}
+		}
+
+		// Reset movie enrichment status
+		_, err = database.Exec(
+			`UPDATE movies SET enrichment_status = 'pending', last_enriched_at = '' WHERE id = ?`,
+			id,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		c.JSON(http.StatusOK, gin.H{
+			"movie_id":        id,
+			"status":          "reprocessing_queued",
+			"versions_reset":  len(versionIDs),
+			"message":         "Movie queued for re-processing. Run catalog-scan scan to process.",
+		})
+	}
+}
+
+// HandleStats returns catalogue statistics.
+func HandleStats(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var stats CatalogStats
+
+		// Movie counts
+		database.QueryRow(`SELECT COUNT(*) FROM movies`).Scan(&stats.MovieCount)
+		database.QueryRow(`SELECT COUNT(*) FROM movies WHERE enrichment_status = 'complete'`).Scan(&stats.CompleteMovies)
+		database.QueryRow(`SELECT COUNT(*) FROM movies WHERE enrichment_status != 'complete' OR enrichment_status IS NULL`).Scan(&stats.IncompleteMovies)
+
+		// Version counts
+		database.QueryRow(`SELECT COUNT(*) FROM movie_versions`).Scan(&stats.VersionCount)
+		database.QueryRow(`SELECT COUNT(*) FROM movie_versions WHERE processing_status = 'complete'`).Scan(&stats.CompleteVersions)
+		database.QueryRow(`SELECT COUNT(*) FROM movie_versions WHERE processing_status != 'complete' OR processing_status IS NULL`).Scan(&stats.IncompleteVersions)
+
+		// Missing covers/posters
+		database.QueryRow(`SELECT COUNT(*) FROM movie_versions WHERE cover_path IS NULL OR cover_path = ''`).Scan(&stats.MissingCovers)
+		database.QueryRow(`SELECT COUNT(*) FROM movies WHERE poster_path IS NULL OR poster_path = ''`).Scan(&stats.MissingPosters)
+
+		// API keys configured (approximate)
+		stats.APIKeysConfigured = 4 // TMDB, OMDB, Fanart.tv, Watchmode, Trakt
+
+		c.JSON(http.StatusOK, stats)
+	}
+}

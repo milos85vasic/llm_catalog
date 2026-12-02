@@ -80,8 +80,9 @@ type TMDB struct {
 
 // OMDB config.
 type OMDB struct {
-	APIKey             string `yaml:"api_key"`
-	BaseURL            string `yaml:"base_url"`
+	APIKeys   []string `yaml:"api_keys"`
+	APIKey    string   `yaml:"api_key"`  // deprecated, use api_keys
+	BaseURL   string   `yaml:"base_url"`
 	TimeoutSeconds     int    `yaml:"timeout_seconds"`
 	RateLimitPerSecond int    `yaml:"rate_limit_per_second"`
 }
@@ -99,6 +100,32 @@ type LLM struct {
 // FanartTV config.
 type FanartTV struct {
 	APIKey             string `yaml:"api_key"`
+	BaseURL            string `yaml:"base_url"`
+	TimeoutSeconds     int    `yaml:"timeout_seconds"`
+	RateLimitPerSecond int    `yaml:"rate_limit_per_second"`
+}
+
+// Watchmode config.
+type Watchmode struct {
+	APIKey             string `yaml:"api_key"`
+	BaseURL            string `yaml:"base_url"`
+	TimeoutSeconds     int    `yaml:"timeout_seconds"`
+	RateLimitPerSecond int    `yaml:"rate_limit_per_second"`
+}
+
+// Trakt config.
+type Trakt struct {
+	ClientID           string `yaml:"client_id"`
+	ClientSecret       string `yaml:"client_secret"`
+	BaseURL            string `yaml:"base_url"`
+	TimeoutSeconds     int    `yaml:"timeout_seconds"`
+	RateLimitPerSecond int    `yaml:"rate_limit_per_second"`
+}
+
+// Simkl config.
+type Simkl struct {
+	ClientID           string `yaml:"client_id"`
+	ClientSecret       string `yaml:"client_secret"`
 	BaseURL            string `yaml:"base_url"`
 	TimeoutSeconds     int    `yaml:"timeout_seconds"`
 	RateLimitPerSecond int    `yaml:"rate_limit_per_second"`
@@ -138,6 +165,9 @@ type Config struct {
 	TMDB      TMDB       `yaml:"tmdb"`
 	OMDB      OMDB       `yaml:"omdb"`
 	FanartTV  FanartTV   `yaml:"fanart_tv"`
+	Watchmode Watchmode  `yaml:"watchmode"`
+	Trakt     Trakt      `yaml:"trakt"`
+	Simkl     Simkl      `yaml:"simkl"`
 	LLM       LLM        `yaml:"llm"`
 	OpenCV    OpenCV     `yaml:"opencv"`
 	Rescan    Rescan     `yaml:"rescan"`

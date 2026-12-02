@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"llm-catalog/internal/config"
-	"llm-catalog/internal/llm"
 )
 
 // Movie holds enriched movie details from open-source APIs.
@@ -32,6 +30,7 @@ type Movie struct {
 	Year          int
 	ReleaseDate   string
 	Runtime       int
+	Rating        string
 	Plot          string
 	Tagline       string
 	Language      string
@@ -127,16 +126,6 @@ type OMDB struct {
 	rateLimiter *rateLimiter
 }
 
-// Enricher chains multiple metadata providers with validation.
-type Enricher struct {
-	tmdb   *TMDBClient
-	omdb   *OMDBClient
-	fanart *FanartClient
-	llm    *llm.Client
-	cfg    config.Scanner
-	logger *slog.Logger
-}
-
 // rateLimiter is a simple token bucket for API rate limiting.
 type rateLimiter struct {
 	mu       sync.Mutex
@@ -189,11 +178,20 @@ func NewTMDB(cfg config.TMDB) *TMDBClient {
 	}
 }
 
-// NewOMDB creates an OMDB provider client.
+// NewOMDB creates an OMDB provider client with multiple API key rotation/fallback.
 func NewOMDB(cfg config.OMDB) *OMDBClient {
+	apiKeys := cfg.APIKeys
+	if len(apiKeys) == 0 && cfg.APIKey != "" {
+		apiKeys = []string{cfg.APIKey}
+	}
+	if len(apiKeys) == 0 {
+		apiKeys = []string{""}
+	}
+
 	return &OMDBClient{
-		cfg:         cfg,
-		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		apiKeys:   apiKeys,
+		baseURL:   cfg.BaseURL,
+		client:    &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
 }

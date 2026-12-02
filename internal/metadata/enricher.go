@@ -14,21 +14,40 @@ import (
 	"llm-catalog/internal/parser"
 )
 
+// Enricher chains multiple metadata providers with validation.
+type Enricher struct {
+	tmdb      *TMDBClient
+	omdb      *OMDBClient
+	fanart    *FanartClient
+	watchmode *WatchmodeClient
+	trakt     *TraktClient
+	simkl     *SimklClient
+	llm       *llm.Client
+	cfg       config.Scanner
+	logger    *slog.Logger
+}
+
 // NewEnricher creates a new enricher with all providers.
 func NewEnricher(
 	tmdb *TMDBClient,
 	omdb *OMDBClient,
 	fanart *FanartClient,
+	watchmode *WatchmodeClient,
+	trakt *TraktClient,
+	simkl *SimklClient,
 	llm *llm.Client,
 	cfg config.Scanner,
 ) *Enricher {
 	return &Enricher{
-		tmdb:   tmdb,
-		omdb:   omdb,
-		fanart: fanart,
-		llm:    llm,
-		cfg:    cfg,
-		logger: slog.Default(),
+		tmdb:      tmdb,
+		omdb:      omdb,
+		fanart:    fanart,
+		watchmode: watchmode,
+		trakt:     trakt,
+		simkl:     simkl,
+		llm:       llm,
+		cfg:       cfg,
+		logger:    slog.Default(),
 	}
 }
 
@@ -51,6 +70,45 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 	} else if m != nil {
 		// Validate the result
 		if e.validateMovie(m) {
+			// Enrich with Watchmode streaming availability
+			if e.watchmode != nil && m.TMDBID > 0 {
+				if wmResp, err := e.watchmode.SearchByTMDBID(ctx, m.TMDBID); err == nil && wmResp != nil {
+					wmMovie := wmResp.ToMovie()
+					if len(wmMovie.WatchProviders) > 0 {
+						m.WatchProviders = wmMovie.WatchProviders
+					}
+					if m.ReleaseDate == "" && wmMovie.ReleaseDate != "" {
+						m.ReleaseDate = wmMovie.ReleaseDate
+					}
+					if m.Runtime == 0 && wmMovie.Runtime > 0 {
+						m.Runtime = wmMovie.Runtime
+					}
+					if m.Rating == "" && wmMovie.Rating != "" {
+						m.Rating = wmMovie.Rating
+					}
+					m.EnrichmentSources = append(m.EnrichmentSources, "watchmode")
+				}
+			}
+			// Enrich with Trakt.tv metadata
+			if e.trakt != nil && m.TMDBID > 0 {
+				if tm, err := e.trakt.GetMovie(ctx, m.TMDBID); err == nil && tm != nil {
+					tmMovie := tm.ToMovie()
+					// Merge Trakt fields
+					if tmMovie.Rating != "" {
+						m.Rating = tmMovie.Rating
+					}
+					if tmMovie.Plot != "" && len(tmMovie.Plot) > len(m.Plot) {
+						m.Plot = tmMovie.Plot
+					}
+					if len(tmMovie.Genres) > 0 && len(m.Genres) == 0 {
+						m.Genres = tmMovie.Genres
+					}
+					if len(tmMovie.Cast) > 0 && len(m.Cast) == 0 {
+						m.Cast = tmMovie.Cast
+					}
+					m.EnrichmentSources = append(m.EnrichmentSources, "trakt")
+				}
+			}
 			e.enrichArtwork(ctx, m)
 			return m, nil
 		}
@@ -58,7 +116,7 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 	}
 
 	// Stage 2: OMDB fallback (by IMDB ID if available, or title+year)
-	if e.omdb != nil && e.omdb.cfg.APIKey != "" {
+	if e.omdb != nil && len(e.omdb.apiKeys) > 0 {
 		m, err = e.enrichWithOMDB(ctx, m, title, year)
 		if err != nil {
 			lastErr = err

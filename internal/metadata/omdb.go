@@ -8,15 +8,19 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"llm-catalog/internal/config"
 )
 
-// OMDBClient implements the OMDb API client.
+// OMDBClient implements the OMDb API client with multiple API key rotation/fallback.
 type OMDBClient struct {
-	cfg         config.OMDB
-	client      *http.Client
+	apiKeys   []string
+	keyIndex  int
+	keyMu     sync.Mutex // guards keyIndex rotation
+	client    *http.Client
+	baseURL   string
 	rateLimiter *rateLimiter
 }
 
@@ -55,21 +59,60 @@ type OMDBRating struct {
 	Value  string `json:"Value"`
 }
 
-// NewOMDBClient creates a new OMDB client.
+// NewOMDBClient creates a new OMDB client with multiple API keys.
 func NewOMDBClient(cfg config.OMDB) *OMDBClient {
+	apiKeys := cfg.APIKeys
+	if len(apiKeys) == 0 && cfg.APIKey != "" {
+		apiKeys = []string{cfg.APIKey}
+	}
+	if len(apiKeys) == 0 {
+		apiKeys = []string{""}
+	}
+
 	return &OMDBClient{
-		cfg:         cfg,
-		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		apiKeys:    apiKeys,
+		client:     &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
 }
 
-// SearchByTitle searches for a movie by title and year.
+// nextAPIKey returns the next API key in rotation, advancing the index.
+func (o *OMDBClient) nextAPIKey() string {
+	o.keyMu.Lock()
+	defer o.keyMu.Unlock()
+	key := o.apiKeys[o.keyIndex]
+	o.keyIndex = (o.keyIndex + 1) % len(o.apiKeys)
+	return key
+}
+
+// SearchByTitle searches for a movie by title and year, rotating API keys on failure.
 func (o *OMDBClient) SearchByTitle(ctx context.Context, title, year string) (*OMDBResponse, error) {
+	var lastErr error
+	numKeys := len(o.apiKeys)
+
+	for attempt := 0; attempt < numKeys; attempt++ {
+		key := o.nextAPIKey()
+		result, err := o.searchByTitleWithKey(ctx, key, title, year)
+		if err == nil {
+			return result, nil
+		}
+		lastErr = err
+
+		// Check if it's an auth/rate-limit error, rotate key
+		if strings.Contains(err.Error(), "rate limit") || strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403") {
+			o.rateLimiter.wait()
+			continue
+		}
+		return nil, err
+	}
+	return nil, fmt.Errorf("omdb search failed after %d key attempts: %w", numKeys, lastErr)
+}
+
+func (o *OMDBClient) searchByTitleWithKey(ctx context.Context, apiKey, title, year string) (*OMDBResponse, error) {
 	o.rateLimiter.wait()
 
 	params := url.Values{}
-	params.Set("apikey", o.cfg.APIKey)
+	params.Set("apikey", apiKey)
 	params.Set("t", title)
 	if year != "" {
 		params.Set("y", year)
@@ -77,7 +120,7 @@ func (o *OMDBClient) SearchByTitle(ctx context.Context, title, year string) (*OM
 	params.Set("plot", "full")
 	params.Set("r", "json")
 
-	endpoint := o.cfg.BaseURL + "?" + params.Encode()
+	endpoint := o.clientBaseURL() + "?" + params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
@@ -106,17 +149,38 @@ func (o *OMDBClient) SearchByTitle(ctx context.Context, title, year string) (*OM
 	return &result, nil
 }
 
-// SearchByIMDBID searches for a movie by IMDB ID.
+// SearchByIMDBID searches for a movie by IMDB ID, rotating API keys on failure.
 func (o *OMDBClient) SearchByIMDBID(ctx context.Context, imdbID string) (*OMDBResponse, error) {
+	var lastErr error
+	numKeys := len(o.apiKeys)
+
+	for attempt := 0; attempt < numKeys; attempt++ {
+		key := o.nextAPIKey()
+		result, err := o.searchByIMDBIDWithKey(ctx, key, imdbID)
+		if err == nil {
+			return result, nil
+		}
+		lastErr = err
+
+		if strings.Contains(err.Error(), "rate limit") || strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403") {
+			o.rateLimiter.wait()
+			continue
+		}
+		return nil, err
+	}
+	return nil, fmt.Errorf("omdb search by imdbid failed after %d key attempts: %w", numKeys, lastErr)
+}
+
+func (o *OMDBClient) searchByIMDBIDWithKey(ctx context.Context, apiKey, imdbID string) (*OMDBResponse, error) {
 	o.rateLimiter.wait()
 
 	params := url.Values{}
-	params.Set("apikey", o.cfg.APIKey)
+	params.Set("apikey", apiKey)
 	params.Set("i", imdbID)
 	params.Set("plot", "full")
 	params.Set("r", "json")
 
-	endpoint := o.cfg.BaseURL + "?" + params.Encode()
+	endpoint := o.clientBaseURL() + "?" + params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
@@ -143,6 +207,13 @@ func (o *OMDBClient) SearchByIMDBID(ctx context.Context, imdbID string) (*OMDBRe
 	}
 
 	return &result, nil
+}
+
+func (o *OMDBClient) clientBaseURL() string {
+	if o.baseURL == "" {
+		return "http://www.omdbapi.com"
+	}
+	return o.baseURL
 }
 
 // ToMovie converts OMDB response to our Movie struct.

@@ -94,6 +94,9 @@ CREATE TABLE IF NOT EXISTS movie_versions (
     duration_seconds REAL,
     analysis_version INTEGER DEFAULT 1,
     analyzed_at TEXT,
+    processing_status TEXT DEFAULT 'pending',
+    processing_started_at TEXT,
+    processing_completed_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
