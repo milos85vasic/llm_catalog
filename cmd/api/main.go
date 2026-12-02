@@ -89,6 +89,17 @@ func openDB(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// enabledEndpointIDs returns the IDs of all endpoints with enabled=true.
+func (s *APIServer) enabledEndpointIDs() []string {
+	var ids []string
+	for _, ep := range s.cfg.Endpoints {
+		if ep.Enabled {
+			ids = append(ids, ep.ID)
+		}
+	}
+	return ids
+}
+
 // ---------- Types ----------
 
 type MovieListItem struct {
@@ -146,11 +157,35 @@ func (s *APIServer) handleListMovies(w http.ResponseWriter, r *http.Request) {
 	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 
-	rows, err := s.db.Query(
-		`SELECT id, canonical_title, year, tmdb_id, imdb_id, total_versions, plot
-		 FROM movies ORDER BY canonical_title LIMIT ? OFFSET ?`,
-		limit, offset,
-	)
+	enabledEndpoints := s.enabledEndpointIDs()
+	if len(enabledEndpoints) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"movies": []MovieListItem{},
+			"count":  0,
+		})
+		return
+	}
+
+	// Build placeholders for enabled endpoint IDs
+	placeholders := make([]string, len(enabledEndpoints))
+	args := make([]interface{}, len(enabledEndpoints))
+	for i, epID := range enabledEndpoints {
+		placeholders[i] = "?"
+		args[i] = epID
+	}
+	placeholderStr := strings.Join(placeholders, ", ")
+
+	// Only return movies that have at least one version on an enabled endpoint
+	query := fmt.Sprintf(`
+		SELECT DISTINCT m.id, m.canonical_title, m.year, m.tmdb_id, m.imdb_id, m.total_versions, m.plot
+		 FROM movies m
+		 JOIN movie_versions mv ON mv.movie_id = m.id
+		 WHERE mv.endpoint_id IN (%s)
+		 ORDER BY m.canonical_title LIMIT ? OFFSET ?`, placeholderStr)
+	args = append(args, limit, offset)
+
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -200,12 +235,30 @@ func (s *APIServer) handleGetMovie(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	enabledEndpoints := s.enabledEndpointIDs()
+	if len(enabledEndpoints) == 0 {
+		http.Error(w, "no enabled endpoints", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Build placeholders for enabled endpoint IDs
+	placeholders := make([]string, len(enabledEndpoints))
+	args := make([]interface{}, len(enabledEndpoints)+1)
+	args[0] = id
+	for i, epID := range enabledEndpoints {
+		placeholders[i] = "?"
+		args[i+1] = epID
+	}
+	placeholderStr := strings.Join(placeholders, ", ")
+
 	rows, err := s.db.Query(
-		`SELECT id, movie_id, endpoint_id, directory_path, file_path, remote_url,
-			quality, subtitle_languages, cover_path, thumbnail_low_path,
-			thumbnail_high_path, frame_paths, fingerprint
-		 FROM movie_versions WHERE movie_id = ? ORDER BY file_path`,
-		id,
+		fmt.Sprintf(`
+			SELECT id, movie_id, endpoint_id, directory_path, file_path, remote_url,
+				quality, subtitle_languages, cover_path, thumbnail_low_path,
+				thumbnail_high_path, frame_paths, fingerprint
+			 FROM movie_versions WHERE movie_id = ? AND endpoint_id IN (%s)
+			 ORDER BY file_path`, placeholderStr),
+		args...,
 	)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -273,12 +326,38 @@ func (s *APIServer) handleSearchMovies(w http.ResponseWriter, r *http.Request) {
 		limit = 20
 	}
 
-	like := "%" + q + "%"
+	enabledEndpoints := s.enabledEndpointIDs()
+	if len(enabledEndpoints) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"query":  q,
+			"movies": []MovieListItem{},
+			"count":  0,
+		})
+		return
+	}
+
+	// Build placeholders for enabled endpoint IDs
+	placeholders := make([]string, len(enabledEndpoints))
+	args := make([]interface{}, len(enabledEndpoints)+3)
+	args[0] = "%" + q + "%"
+	args[1] = "%" + q + "%"
+	args[2] = limit
+	for i, epID := range enabledEndpoints {
+		placeholders[i] = "?"
+		args[i+3] = epID
+	}
+	placeholderStr := strings.Join(placeholders, ", ")
+
 	rows, err := s.db.Query(
-		`SELECT id, canonical_title, year, tmdb_id, imdb_id, total_versions, plot
-		 FROM movies WHERE canonical_title LIKE ? OR plot LIKE ?
-		 ORDER BY canonical_title LIMIT ?`,
-		like, like, limit,
+		fmt.Sprintf(`
+			SELECT DISTINCT m.id, m.canonical_title, m.year, m.tmdb_id, m.imdb_id, m.total_versions, m.plot
+			 FROM movies m
+			 JOIN movie_versions mv ON mv.movie_id = m.id
+			 WHERE (m.canonical_title LIKE ? OR m.plot LIKE ?)
+			   AND mv.endpoint_id IN (%s)
+			 ORDER BY m.canonical_title LIMIT ?`, placeholderStr),
+		args...,
 	)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

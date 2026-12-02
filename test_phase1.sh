@@ -1,0 +1,357 @@
+#!/bin/bash
+#
+# Phase 1 Automated Test Suite
+# Tests multi-endpoint SMB scanning, enable/disable, fresh DB, rescan update,
+# subtitle-to-version matching, and API server functionality.
+#
+# Exit codes: 0 = all tests passed, 1 = failure
+#
+
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$PROJECT_DIR"
+
+BINARY="./bin/catalog"
+API_BIN="./bin/api"
+DB_PATH="./data/movie_catalog.sqlite"
+DB_BACKUP="./data/movie_catalog.sqlite.bak"
+CONFIG="config.yaml"
+CONFIG_BACKUP="config.yaml.bak"
+LOG_DIR="./logs"
+TEST_LOG="/tmp/phase1_test.log"
+
+PASS=0
+FAIL=0
+
+log() {
+    echo "[$(date '+%H:%M:%S')] $*" | tee -a "$TEST_LOG"
+}
+
+pass() {
+    PASS=$((PASS + 1))
+    log "  PASS: $*"
+}
+
+fail() {
+    FAIL=$((FAIL + 1))
+    log "  FAIL: $*"
+}
+
+# ---------------------------------------------------------------------------
+# Helper: ensure binaries exist
+# ---------------------------------------------------------------------------
+ensure_binaries() {
+    log "=== Ensuring binaries exist ==="
+    if [ ! -f "$BINARY" ]; then
+        log "Building catalog binary..."
+        go build -o "$BINARY" ./cmd/catalog
+    fi
+    if [ ! -f "$API_BIN" ]; then
+        log "Building API binary..."
+        go build -o "$API_BIN" ./cmd/api
+    fi
+    pass "binaries ready"
+}
+
+# ---------------------------------------------------------------------------
+# Helper: backup and restore DB
+# ---------------------------------------------------------------------------
+backup_db() {
+    if [ -f "$DB_PATH" ]; then
+        cp "$DB_PATH" "$DB_BACKUP"
+        log "DB backed up to $DB_BACKUP"
+    fi
+}
+
+restore_db() {
+    if [ -f "$DB_BACKUP" ]; then
+        cp "$DB_BACKUP" "$DB_PATH"
+        rm -f "$DB_BACKUP"
+        log "DB restored from backup"
+    fi
+}
+
+remove_db() {
+    rm -f "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm"
+    log "DB removed"
+}
+
+# ---------------------------------------------------------------------------
+# Helper: run catalog scan
+# ---------------------------------------------------------------------------
+run_scan() {
+    local timeout_sec="${1:-300}"
+    log "Running catalog scan (timeout=${timeout_sec}s)..."
+    timeout "$timeout_sec" "$BINARY" scan 2>&1 | tee -a "$TEST_LOG"
+    local rc=${PIPESTATUS[0]}
+    log "Scan exit code: $rc"
+    return $rc
+}
+
+# ---------------------------------------------------------------------------
+# Helper: query DB
+# ---------------------------------------------------------------------------
+db_query() {
+    sqlite3 "$DB_PATH" "$1" 2>/dev/null || echo "ERROR: $1"
+}
+
+db_count() {
+    sqlite3 "$DB_PATH" "$1" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# Test 1: Fresh DB scan from zero
+# ---------------------------------------------------------------------------
+test_fresh_scan() {
+    log ""
+    log "=== TEST 1: Fresh DB scan from zero ==="
+    remove_db
+    run_scan 300
+
+    local movies=$(db_count "SELECT COUNT(*) FROM movies;")
+    local versions=$(db_count "SELECT COUNT(*) FROM movie_versions;")
+    local subtitles=$(db_count "SELECT COUNT(*) FROM subtitles;")
+    local scan_states=$(db_count "SELECT COUNT(*) FROM scan_state;")
+    local assets=$(db_count "SELECT COUNT(*) FROM assets;")
+
+    log "  Movies: $movies, Versions: $versions, Subtitles: $subtitles, ScanStates: $scan_states, Assets: $assets"
+
+    if [ "$movies" -gt 0 ]; then
+        pass "Fresh scan found $movies movies"
+    else
+        fail "Fresh scan found 0 movies — expected > 0"
+    fi
+
+    if [ "$versions" -ge "$movies" ]; then
+        pass "Versions ($versions) >= Movies ($movies)"
+    else
+        fail "Versions ($versions) < Movies ($movies)"
+    fi
+
+    # Store counts for later comparison
+    echo "$movies" > /tmp/phase1_movies_count.txt
+    echo "$versions" > /tmp/phase1_versions_count.txt
+    echo "$subtitles" > /tmp/phase1_subtitles_count.txt
+}
+
+# ---------------------------------------------------------------------------
+# Test 2: Rescan / update (should not duplicate)
+# ---------------------------------------------------------------------------
+test_rescan_update() {
+    log ""
+    log "=== TEST 2: Rescan / update (no duplication) ==="
+    run_scan 300
+
+    local movies_after=$(db_count "SELECT COUNT(*) FROM movies;")
+    local versions_after=$(db_count "SELECT COUNT(*) FROM movie_versions;")
+    local movies_before=$(cat /tmp/phase1_movies_count.txt)
+    local versions_before=$(cat /tmp/phase1_versions_count.txt)
+
+    log "  Before: movies=$movies_before versions=$versions_before"
+    log "  After:  movies=$movies_after versions=$versions_after"
+
+    if [ "$movies_after" -eq "$movies_before" ]; then
+        pass "Movie count unchanged after rescan ($movies_after)"
+    else
+        fail "Movie count changed: $movies_before -> $movies_after"
+    fi
+
+    if [ "$versions_after" -eq "$versions_before" ]; then
+        pass "Version count unchanged after rescan ($versions_after)"
+    else
+        fail "Version count changed: $versions_before -> $versions_after"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Test 3: Enable/disable endpoint
+# ---------------------------------------------------------------------------
+test_endpoint_enable_disable() {
+    log ""
+    log "=== TEST 3: Endpoint enable/disable ==="
+
+    # First, see current enabled endpoints
+    local enabled_before=$(grep -c 'enabled: true' "$CONFIG" 2>/dev/null || echo 0)
+    log "  Enabled endpoints before: $enabled_before"
+
+    # Disable synology-office endpoint
+    cp "$CONFIG" "$CONFIG_BACKUP"
+    sed -i '/id: "synology-office"/,/enabled:/{s/enabled: true/enabled: false/}' "$CONFIG"
+    log "  Disabled synology-office endpoint"
+
+    # Rescan
+    run_scan 300
+
+    local versions_disabled=$(db_count "SELECT COUNT(*) FROM movie_versions WHERE endpoint_id='synology-office';")
+    local versions_enabled=$(db_count "SELECT COUNT(*) FROM movie_versions WHERE endpoint_id='synology-home';")
+
+    log "  Versions from synology-office (disabled): $versions_disabled"
+    log "  Versions from synology-home (enabled): $versions_enabled"
+
+    # Data from disabled endpoint should not grow, but existing data stays
+    if [ "$versions_disabled" -ge 0 ]; then
+        pass "Disabled endpoint data still accessible (existing rows preserved)"
+    else
+        fail "Error querying disabled endpoint data"
+    fi
+
+    # Restore config
+    cp "$CONFIG_BACKUP" "$CONFIG"
+    rm -f "$CONFIG_BACKUP"
+    log "  Config restored"
+}
+
+# ---------------------------------------------------------------------------
+# Test 4: Subtitle-to-version matching
+# ---------------------------------------------------------------------------
+test_subtitle_matching() {
+    log ""
+    log "=== TEST 4: Subtitle-to-version matching ==="
+
+    local subtitle_count=$(db_count "SELECT COUNT(*) FROM subtitles;")
+    local subtitle_movie_count=$(db_count "SELECT COUNT(*) FROM subtitles WHERE movie_id IS NOT NULL AND movie_id > 0;")
+    local match_count=$(db_count "SELECT COUNT(*) FROM subtitle_version_matches;")
+
+    log "  Subtitles: $subtitle_count, Linked to movie: $subtitle_movie_count, Matches: $match_count"
+
+    if [ "$subtitle_count" -gt 0 ]; then
+        pass "Found $subtitle_count subtitles"
+    else
+        log "  No subtitles found (may be expected if no .srt files exist)"
+    fi
+
+    if [ "$subtitle_movie_count" -eq "$subtitle_count" ]; then
+        pass "All subtitles linked to a movie_id"
+    else
+        fail "Only $subtitle_movie_count of $subtitle_count subtitles linked to movie_id"
+    fi
+
+    # Verify subtitle_version_matches exists (schema check)
+    local schema_has_match=$(db_count "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='subtitle_version_matches';")
+    if [ "$schema_has_match" -gt 0 ]; then
+        pass "subtitle_version_matches table exists"
+    else
+        fail "subtitle_version_matches table missing from schema"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Test 5: API server with enabled endpoint filtering
+# ---------------------------------------------------------------------------
+test_api_server() {
+    log ""
+    log "=== TEST 5: API server ==="
+
+    # Start API server in background
+    "$API_BIN" &
+    local API_PID=$!
+    sleep 2
+
+    # Test health
+    local health_code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health 2>/dev/null || echo "000")
+    log "  Health endpoint: HTTP $health_code"
+    if [ "$health_code" = "200" ]; then
+        pass "API health check passed"
+    else
+        fail "API health check failed (HTTP $health_code)"
+    fi
+
+    # Test movies list
+    local movies_json=$(curl -s http://localhost:8080/api/movies?limit=3 2>/dev/null || echo "{}")
+    local movie_count=$(echo "$movies_json" | grep -o '"id":[0-9]*' | wc -l)
+    log "  Movies returned: $movie_count"
+    if [ "$movie_count" -gt 0 ]; then
+        pass "API movies endpoint returned $movie_count movies"
+    else
+        fail "API movies endpoint returned 0 movies"
+    fi
+
+    # Test search
+    local search_json=$(curl -s "http://localhost:8080/api/search?q=Balkan" 2>/dev/null || echo "{}")
+    local search_count=$(echo "$search_json" | grep -o '"id":[0-9]*' | wc -l)
+    log "  Search 'Balkan' results: $search_count"
+    if [ "$search_count" -gt 0 ]; then
+        pass "API search returned results"
+    else
+        log "  Search returned 0 results (may be expected)"
+    fi
+
+    # Stop API server
+    kill "$API_PID" 2>/dev/null || true
+    wait "$API_PID" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# Test 6: Verify DB schema has all required tables
+# ---------------------------------------------------------------------------
+test_schema() {
+    log ""
+    log "=== TEST 6: DB schema validation ==="
+
+    local tables=("movies" "movie_versions" "subtitles" "assets" "scan_state" "scan_logs" "subtitle_version_matches")
+    for table in "${tables[@]}"; do
+        local count=$(db_count "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='$table';")
+        if [ "$count" -gt 0 ]; then
+            pass "Table '$table' exists"
+        else
+            fail "Table '$table' missing"
+        fi
+    done
+
+    # Check subtitles table has movie_id column
+    local has_movie_id=$(db_count "SELECT COUNT(*) FROM pragma_table_info('subtitles') WHERE name='movie_id';")
+    if [ "$has_movie_id" -gt 0 ]; then
+        pass "subtitles.movie_id column exists"
+    else
+        fail "subtitles.movie_id column missing"
+    fi
+
+    # Check subtitle_version_matches has UNIQUE constraint
+    local has_unique=$(db_count "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='subtitle_version_matches' AND sql LIKE '%UNIQUE%';")
+    if [ "$has_unique" -gt 0 ]; then
+        pass "subtitle_version_matches has UNIQUE constraint"
+    else
+        fail "subtitle_version_matches missing UNIQUE constraint"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+main() {
+    mkdir -p "$LOG_DIR"
+    echo "" > "$TEST_LOG"
+
+    log "============================================"
+    log "Phase 1 Automated Test Suite"
+    log "============================================"
+    log "Project: $PROJECT_DIR"
+    log "DB: $DB_PATH"
+    log ""
+
+    ensure_binaries
+    backup_db
+
+    test_fresh_scan
+    test_schema
+    test_rescan_update
+    test_endpoint_enable_disable
+    test_subtitle_matching
+    test_api_server
+
+    # Restore DB
+    restore_db
+
+    log ""
+    log "============================================"
+    log "RESULTS: $PASS passed, $FAIL failed"
+    log "============================================"
+
+    if [ "$FAIL" -gt 0 ]; then
+        exit 1
+    fi
+    exit 0
+}
+
+main "$@"

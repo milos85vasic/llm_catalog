@@ -79,6 +79,10 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 		wg.Add(1)
 		go func(endpoint config.Endpoint) {
 			defer wg.Done()
+			if !endpoint.Enabled {
+				slog.Warn("endpoint disabled, skipping", "id", endpoint.ID, "root", endpoint.Root)
+				return
+			}
 			if err := s.scanEndpoint(context.Background(), endpoint, rescanOnly); err != nil {
 				errCh <- fmt.Errorf("endpoint %s: %w", endpoint.ID, err)
 			}
@@ -118,7 +122,7 @@ func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOn
 	fmt.Fprintf(os.Stderr, "DEBUG AFTER ParseShareURL: err=%v\n", err)
 	fmt.Fprintf(os.Stderr, "DEBUG parsed URL: host=%s port=%d share=%s dir=%s\n", host, port, shareName, rootDir)
 
-	// Dial SMB using per-endpoint credentials
+	// Dial SMB using per-endpoint credentials with retry
 	scfg := smb.Config{
 		Username:    ep.Username,
 		Password:    ep.Password,
@@ -131,17 +135,45 @@ func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOn
 		scfg.Timeout = 30 * time.Second
 	}
 
-	client, err := smb.Dial(host, scfg)
-	if err != nil {
-		return fmt.Errorf("smb dial: %w", err)
+	var client *smb.Client
+	var dialErr error
+	retryCount := ep.RetryCount
+	if retryCount <= 0 {
+		retryCount = 3
+	}
+	retryDelay := time.Duration(ep.RetryDelaySeconds) * time.Second
+	if retryDelay == 0 {
+		retryDelay = 5 * time.Second
+	}
+	for attempt := 1; attempt <= retryCount; attempt++ {
+		client, dialErr = smb.Dial(host, scfg)
+		if dialErr == nil {
+			break
+		}
+		if attempt < retryCount {
+			slog.Warn("SMB dial attempt failed, retrying", "endpoint", ep.ID, "attempt", attempt, "max", retryCount, "error", dialErr)
+			time.Sleep(retryDelay)
+		}
+	}
+	if dialErr != nil {
+		return fmt.Errorf("smb dial after %d attempts: %w", retryCount, dialErr)
 	}
 	defer client.Close()
 
-	fmt.Fprintf(os.Stderr, "DEBUG about to Mount: share=%s\n", shareName)
-	share, err := client.Mount(shareName)
-	fmt.Fprintf(os.Stderr, "DEBUG Mount done: share=%s err=%v\n", shareName, err)
-	if err != nil {
-		return fmt.Errorf("mount share %q: %w", shareName, err)
+	var share *smb2.Share
+	var mountErr error
+	for attempt := 1; attempt <= retryCount; attempt++ {
+		share, mountErr = client.Mount(shareName)
+		if mountErr == nil {
+			break
+		}
+		if attempt < retryCount {
+			slog.Warn("SMB mount attempt failed, retrying", "endpoint", ep.ID, "share", shareName, "attempt", attempt, "max", retryCount, "error", mountErr)
+			time.Sleep(retryDelay)
+		}
+	}
+	if mountErr != nil {
+		return fmt.Errorf("mount share %q after %d attempts: %w", shareName, retryCount, mountErr)
 	}
 	depth := s.cfg.Scanner.RootDivisionDepth
 	if depth <= 0 {
@@ -439,6 +471,12 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	dirPath := filepath.Dir(filePath)
 	baseName := strings.TrimSuffix(filepath.Base(filePath), filepath.Ext(filePath))
 	var subtitlePaths []string
+	var pendingSubtitles []struct {
+		path    string
+		lang    string
+		format  string
+		content string
+	}
 	for _, ext := range subtitleExts {
 		subPath := filepath.Join(dirPath, baseName+ext)
 		exists, err := smb.FileExists(share, subPath)
@@ -453,15 +491,23 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 				subtitleLangs += ","
 			}
 			subtitleLangs += lang
-			// Download subtitle text and store in DB
+			// Read subtitle text for storage
 			subContent, err := smb.ReadFile(share, subPath)
 			if err != nil {
 				slog.Warn("subtitle read failed", "path", subPath, "error", err)
 				continue
 			}
-			if err := db.InsertSubtitleTx(tx, movieID, filePath, lang, string(subContent)); err != nil {
-				slog.Warn("subtitle insert failed", "path", subPath, "error", err)
-			}
+			pendingSubtitles = append(pendingSubtitles, struct {
+				path    string
+				lang    string
+				format  string
+				content string
+			}{
+				path:    subPath,
+				lang:    lang,
+				format:  guessFormatFromExt(ext),
+				content: string(subContent),
+			})
 		}
 	}
 
@@ -479,7 +525,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		}
 	}
 
-	// Insert version row within same transaction
+	// Insert version row within same transaction (needs versionID before subtitles)
 	versionRow := db.VersionRow{
 		MovieID:           movieID,
 		EndpointID:        ep.ID,
@@ -494,8 +540,22 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		FramePaths:        strings.Join(framePaths, ","),
 		Fingerprint:       fingerprint,
 	}
-	if _, err := db.InsertVersionTx(tx, versionRow); err != nil {
+	versionID, err := db.InsertVersionTx(tx, versionRow)
+	if err != nil {
 		return fmt.Errorf("insert version tx: %w", err)
+	}
+
+	// Insert subtitle rows linking to version and movie
+	for _, sub := range pendingSubtitles {
+		subID, err := db.InsertSubtitleTx(tx, versionID, movieID, sub.lang, sub.path, sub.format)
+		if err != nil {
+			slog.Warn("subtitle insert failed", "path", sub.path, "error", err)
+			continue
+		}
+		// Record many-to-many match between this subtitle and this version
+		if err := db.InsertSubtitleVersionMatchTx(tx, subID, versionID, 1.0, "filename_match"); err != nil {
+			slog.Warn("subtitle version match insert failed", "path", sub.path, "error", err)
+		}
 	}
 
 	// Record scan state
@@ -526,6 +586,28 @@ func guessLanguageFromExt(ext string) string {
 		return "und"
 	default:
 		return "und"
+	}
+}
+
+// guessFormatFromExt guesses a subtitle format code from its file extension.
+func guessFormatFromExt(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".srt":
+		return "srt"
+	case ".sub":
+		return "sub"
+	case ".vtt":
+		return "vtt"
+	case ".ass":
+		return "ass"
+	case ".ssa":
+		return "ssa"
+	case ".idx":
+		return "idx"
+	case ".sup":
+		return "sup"
+	default:
+		return "unknown"
 	}
 }
 

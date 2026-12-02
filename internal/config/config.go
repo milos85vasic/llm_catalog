@@ -20,6 +20,16 @@ type Endpoint struct {
 	Port                  int    `yaml:"port"`
 	TimeoutSeconds        int    `yaml:"timeout_seconds"`
 	MaxConcurrentListings int    `yaml:"max_concurrent_listings"`
+	// Enabled controls whether this endpoint is scanned.
+	// Disabled endpoints are never removed — they are simply skipped.
+	// Existing data from previously-scanned disabled endpoints remains in the DB.
+	Enabled bool `yaml:"enabled"`
+	// RetryCount is the number of retry attempts for SMB connection failures.
+	// Defaults to 3 if not set.
+	RetryCount int `yaml:"retry_count"`
+	// RetryDelaySeconds is the delay between retry attempts in seconds.
+	// Defaults to 5 if not set.
+	RetryDelaySeconds int `yaml:"retry_delay_seconds"`
 }
 
 // Database config.
@@ -163,6 +173,15 @@ func (c *Config) validate() error {
 	}
 	if c.Assets.CoverSize == "" {
 		c.Assets.CoverSize = "original"
+	}
+	// Default retry settings for endpoints
+	for i := range c.Endpoints {
+		if c.Endpoints[i].RetryCount <= 0 {
+			c.Endpoints[i].RetryCount = 3
+		}
+		if c.Endpoints[i].RetryDelaySeconds <= 0 {
+			c.Endpoints[i].RetryDelaySeconds = 5
+		}
 	}
 	return nil
 }

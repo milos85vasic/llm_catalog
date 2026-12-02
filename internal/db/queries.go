@@ -42,6 +42,19 @@ type VersionRow struct {
 	UpdatedAt         string
 }
 
+// SubtitleRow represents a subtitle file matched to one or more versions.
+type SubtitleRow struct {
+	ID             int64
+	VersionID      int64
+	MovieID        int64
+	Language       string
+	Path           string
+	Format         string
+	CreatedAt      string
+	MatchConfidence float64
+	MatchReason    string
+}
+
 // UpsertMovieTx inserts or updates a canonical movie within an existing transaction.
 func UpsertMovieTx(tx *sql.Tx, m MovieRow) (int64, error) {
 	ts := now()
@@ -109,11 +122,96 @@ func InsertVersionTx(tx *sql.Tx, v VersionRow) (int64, error) {
 	return id, nil
 }
 
-// InsertSubtitleTx inserts a subtitle row within an existing transaction.
-func InsertSubtitleTx(tx *sql.Tx, versionID int64, language, path, format string) error {
+// InsertSubtitleTx inserts a subtitle row within an existing transaction and returns the new subtitle ID.
+func InsertSubtitleTx(tx *sql.Tx, versionID, movieID int64, language, path, format string) (int64, error) {
+	ts := now()
+	res, err := tx.Exec(
+		`INSERT INTO subtitles (version_id, movie_id, language, path, format, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		versionID, movieID, language, path, format, ts,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("insert subtitle: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("last insert id: %w", err)
+	}
+	return id, nil
+}
+
+// InsertSubtitleVersionMatchTx records a many-to-many match between a subtitle and a version.
+func InsertSubtitleVersionMatchTx(tx *sql.Tx, subtitleID, versionID int64, confidence float64, reason string) error {
+	ts := now()
 	_, err := tx.Exec(
-		`INSERT INTO subtitles (version_id, language, path, format) VALUES (?, ?, ?, ?)`,
-		versionID, language, path, format,
+		`INSERT INTO subtitle_version_matches (subtitle_id, version_id, match_confidence, match_reason, created_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		subtitleID, versionID, confidence, reason, ts,
+	)
+	if err != nil {
+		return fmt.Errorf("insert subtitle version match: %w", err)
+	}
+	return nil
+}
+
+// GetSubtitlesByVersion returns all subtitles matched to a specific version.
+func GetSubtitlesByVersion(database *sql.DB, versionID int64) ([]SubtitleRow, error) {
+	rows, err := database.Query(`
+		SELECT s.id, s.version_id, s.movie_id, s.language, s.path, s.format, s.created_at,
+		       svm.match_confidence, svm.match_reason
+		FROM subtitles s
+		LEFT JOIN subtitle_version_matches svm ON svm.subtitle_id = s.id AND svm.version_id = ?
+		WHERE s.version_id = ?
+	`, versionID, versionID)
+	if err != nil {
+		return nil, fmt.Errorf("query subtitles by version: %w", err)
+	}
+	defer rows.Close()
+
+	var result []SubtitleRow
+	for rows.Next() {
+		var s SubtitleRow
+		if err := rows.Scan(&s.ID, &s.VersionID, &s.MovieID, &s.Language, &s.Path, &s.Format, &s.CreatedAt,
+			&s.MatchConfidence, &s.MatchReason); err != nil {
+			return nil, fmt.Errorf("scan subtitle row: %w", err)
+		}
+		result = append(result, s)
+	}
+	return result, rows.Err()
+}
+
+// GetSubtitlesByMovie returns all subtitles associated with any version of a movie.
+func GetSubtitlesByMovie(database *sql.DB, movieID int64) ([]SubtitleRow, error) {
+	rows, err := database.Query(`
+		SELECT DISTINCT s.id, s.version_id, s.movie_id, s.language, s.path, s.format, s.created_at,
+		       svm.match_confidence, svm.match_reason
+		FROM subtitles s
+		JOIN movie_versions mv ON mv.id = s.version_id
+		LEFT JOIN subtitle_version_matches svm ON svm.subtitle_id = s.id
+		WHERE mv.movie_id = ?
+		ORDER BY s.language, s.path
+	`, movieID)
+	if err != nil {
+		return nil, fmt.Errorf("query subtitles by movie: %w", err)
+	}
+	defer rows.Close()
+
+	var result []SubtitleRow
+	for rows.Next() {
+		var s SubtitleRow
+		if err := rows.Scan(&s.ID, &s.VersionID, &s.MovieID, &s.Language, &s.Path, &s.Format, &s.CreatedAt,
+			&s.MatchConfidence, &s.MatchReason); err != nil {
+			return nil, fmt.Errorf("scan subtitle row: %w", err)
+		}
+		result = append(result, s)
+	}
+	return result, rows.Err()
+}
+
+// InsertSubtitle inserts a subtitle row for a version.
+func InsertSubtitle(database *sql.DB, versionID, movieID int64, language, path, format string) error {
+	_, err := database.Exec(
+		`INSERT INTO subtitles (version_id, movie_id, language, path, format) VALUES (?, ?, ?, ?, ?)`,
+		versionID, movieID, language, path, format,
 	)
 	if err != nil {
 		return fmt.Errorf("insert subtitle: %w", err)
@@ -167,18 +265,6 @@ func InsertVersion(database *sql.DB, v VersionRow) (int64, error) {
 		return 0, fmt.Errorf("last insert id: %w", err)
 	}
 	return id, nil
-}
-
-// InsertSubtitle inserts a subtitle row for a version.
-func InsertSubtitle(database *sql.DB, versionID int64, language, path, format string) error {
-	_, err := database.Exec(
-		`INSERT INTO subtitles (version_id, language, path, format) VALUES (?, ?, ?, ?)`,
-		versionID, language, path, format,
-	)
-	if err != nil {
-		return fmt.Errorf("insert subtitle: %w", err)
-	}
-	return nil
 }
 
 // InsertAsset inserts an asset row for a version.

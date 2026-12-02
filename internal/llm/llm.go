@@ -37,12 +37,12 @@ type ProviderConfig struct {
 // Pointer fields distinguish "not set in YAML" (nil → apply default)
 // from "explicitly set to zero" (0 → respect the zero value).
 type ExecutionConfig struct {
-	Sequential                bool   `yaml:"sequential"`
-	MaxConcurrent             int    `yaml:"max_concurrent"`
-	TimeoutSeconds            *int   `yaml:"timeout_seconds"`
-	MaxRetries                *int   `yaml:"max_retries"`
-	FallbackBelowQualityScore int    `yaml:"fallback_below_quality_score"`
-	OnlyOnAmbiguous           bool   `yaml:"only_on_ambiguous"`
+	Sequential                bool `yaml:"sequential"`
+	MaxConcurrent             int  `yaml:"max_concurrent"`
+	TimeoutSeconds            *int `yaml:"timeout_seconds"`
+	MaxRetries                *int `yaml:"max_retries"`
+	FallbackBelowQualityScore int  `yaml:"fallback_below_quality_score"`
+	OnlyOnAmbiguous           bool `yaml:"only_on_ambiguous"`
 }
 
 // LoadLLMConfig reads llm.yaml.

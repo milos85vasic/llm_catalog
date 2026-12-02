@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS movie_versions (
 CREATE TABLE IF NOT EXISTS subtitles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     version_id INTEGER NOT NULL REFERENCES movie_versions(id),
+    movie_id INTEGER NOT NULL REFERENCES movies(id),
     language TEXT,
     path TEXT,
     format TEXT
@@ -66,6 +67,20 @@ CREATE TABLE IF NOT EXISTS assets (
     height INTEGER,
     file_size INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS subtitle_version_matches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subtitle_id INTEGER NOT NULL REFERENCES subtitles(id),
+    version_id INTEGER NOT NULL REFERENCES movie_versions(id),
+    match_confidence REAL NOT NULL DEFAULT 1.0,
+    match_reason TEXT NOT NULL DEFAULT 'filename_match',
+    created_at TEXT NOT NULL,
+    UNIQUE(subtitle_id, version_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_subtitles_movie ON subtitles(movie_id);
+CREATE INDEX IF NOT EXISTS idx_subtitle_matches_subtitle ON subtitle_version_matches(subtitle_id);
+CREATE INDEX IF NOT EXISTS idx_subtitle_matches_version ON subtitle_version_matches(version_id);
 
 CREATE TABLE IF NOT EXISTS scan_state (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -126,7 +141,33 @@ func Migrate(database *sql.DB) error {
 	if _, err := database.Exec(Schema); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
+
+	// Add missing columns to existing tables (for DBs created with older schema).
+	// This is the only column migration needed; both table and column are hardcoded.
+	if err := addMovieIDToSubtitles(database); err != nil {
+		return fmt.Errorf("migrate subtitles.movie_id: %w", err)
+	}
+
 	slog.Info("database schema migrated")
+	return nil
+}
+
+// addMovieIDToSubtitles adds the movie_id column to subtitles if it doesn't exist.
+func addMovieIDToSubtitles(db *sql.DB) error {
+	var exists int
+	err := db.QueryRow(
+		`SELECT COUNT(*) FROM pragma_table_info('subtitles') WHERE name = 'movie_id'`,
+	).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("check column: %w", err)
+	}
+	if exists > 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE subtitles ADD COLUMN movie_id INTEGER REFERENCES movies(id)`); err != nil {
+		return fmt.Errorf("add column: %w", err)
+	}
+	slog.Info("added missing column", "table", "subtitles", "column", "movie_id")
 	return nil
 }
 

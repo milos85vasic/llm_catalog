@@ -17,6 +17,23 @@ endpoints:
     port: 445
     timeout_seconds: 30
     max_concurrent_listings: 8
+    enabled: true
+    retry_count: 3
+    retry_delay_seconds: 5
+  - id: "synology-office"
+    name: "Synology NAS — Movies (office)"
+    type: "smv"
+    root: "smb://synology2.local/data/Филмови"
+    username: "reader"
+    password: "CHANGE_ME"
+    domain: ""
+    workgroup: ""
+    port: 445
+    timeout_seconds: 30
+    max_concurrent_listings: 8
+    enabled: true
+    retry_count: 3
+    retry_delay_seconds: 5
 
 # ---------------------------------------------------------------------------
 # Database
