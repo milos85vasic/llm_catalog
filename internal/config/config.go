@@ -137,6 +137,7 @@ type Config struct {
 	Scanner   Scanner    `yaml:"scanner"`
 	TMDB      TMDB       `yaml:"tmdb"`
 	OMDB      OMDB       `yaml:"omdb"`
+	FanartTV  FanartTV   `yaml:"fanart_tv"`
 	LLM       LLM        `yaml:"llm"`
 	OpenCV    OpenCV     `yaml:"opencv"`
 	Rescan    Rescan     `yaml:"rescan"`

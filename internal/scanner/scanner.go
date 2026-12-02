@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +22,7 @@ import (
 	"llm-catalog/internal/db"
 	"llm-catalog/internal/llm"
 	"llm-catalog/internal/metadata"
+	"llm-catalog/internal/parser"
 )
 
 // Scanner walks endpoints recursively, detects movies, and populates the DB.
@@ -369,7 +369,8 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 
 	if confidence >= threshold {
 		// Deterministic detection succeeded — enrich via TMDB/OMDB
-		movie, err = s.meta.Enrich(title, strconv.Itoa(year))
+		parsed := &parser.ParsedFilename{Title: title, Year: year, Confidence: confidence}
+		movie, err = s.meta.Enrich(ctx, parsed, nil)
 		if err != nil {
 			slog.Warn("metadata enrichment failed for deterministic title", "title", title, "error", err)
 			movie = &metadata.Movie{CanonicalTitle: title, Year: year}
@@ -380,7 +381,8 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		if ocvConf >= threshold {
 			title, year, confidence = ocvTitle, ocvYear, ocvConf
 			slog.Debug("OpenCV cross-check identified movie", "path", filePath, "title", title, "year", year, "confidence", confidence)
-			movie, err = s.meta.Enrich(title, strconv.Itoa(year))
+			parsed := &parser.ParsedFilename{Title: title, Year: year, Confidence: confidence}
+			movie, err = s.meta.Enrich(ctx, parsed, nil)
 			if err != nil {
 				slog.Warn("metadata enrichment failed for OpenCV title", "title", title, "error", err)
 				movie = &metadata.Movie{CanonicalTitle: title, Year: year}
@@ -397,7 +399,8 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 				movie = &metadata.Movie{CanonicalTitle: title, Year: year}
 			} else {
 				usedLLM = true
-				movie, err = s.meta.Enrich(ident.Title, strconv.Itoa(ident.Year))
+				parsed := &parser.ParsedFilename{Title: ident.Title, Year: ident.Year, Confidence: confidence}
+				movie, err = s.meta.Enrich(ctx, parsed, nil)
 				if err != nil {
 					slog.Warn("metadata enrichment failed for LLM title", "title", ident.Title, "error", err)
 					movie = &metadata.Movie{CanonicalTitle: ident.Title, Year: ident.Year}

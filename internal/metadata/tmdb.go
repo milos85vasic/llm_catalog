@@ -158,22 +158,22 @@ type TMDBCast struct {
 }
 
 type TMDBTrew struct {
-	Adult              bool    `json:"adult"`
-	Gender             int     `json:"gender"`
-	ID                 int     `json:"id"`
-	KnownForDepartment string  `json:"known_for_department"`
-	Name               string  `json:"name"`
-	OriginalName       string  `json:"original_name"`
-	Popularity         float64 `json:"popularity"`
-	ProfilePath        string  `json:"profile_path"`
-	CreditID           string  `json:"credit_id"`
-	Department         string  `json:"department"`
-	Job                string  `json:"job"`
+	Adult            bool   `json:"adult"`
+	Gender           int    `json:"gender"`
+	ID               int    `json:"id"`
+	KnownForDepartment string `json:"known_for_department"`
+	Name             string `json:"name"`
+	OriginalName     string `json:"original_name"`
+	Popularity       float64 `json:"popularity"`
+	ProfilePath      string `json:"profile_path"`
+	CreditID         string `json:"credit_id"`
+	Department       string `json:"department"`
+	Job              string `json:"job"`
 }
 
 type TMDBAlternativeTitlesResponse struct {
-	ID     int                    `json:"id"`
-	Titles []TMDBAlternativeTitle `json:"titles"`
+	ID      int                     `json:"id"`
+	Titles  []TMDBAlternativeTitle  `json:"titles"`
 }
 
 type TMDBAlternativeTitle struct {
@@ -184,10 +184,10 @@ type TMDBAlternativeTitle struct {
 
 // TMDBImagesResponse represents the images response.
 type TMDBImagesResponse struct {
-	ID        int         `json:"id"`
-	Backdrops []TMDBImage `json:"backdrops"`
-	Logos     []TMDBImage `json:"logos"`
-	Posters   []TMDBImage `json:"posters"`
+	ID      int             `json:"id"`
+	Backdrops []TMDBImage  `json:"backdrops"`
+	Logos   []TMDBImage    `json:"logos"`
+	Posters []TMDBImage    `json:"posters"`
 }
 
 type TMDBImage struct {
@@ -281,6 +281,41 @@ func (t *TMDBClient) GetMovieDetails(ctx context.Context, tmdbID int) (*TMDBDeta
 	var result TMDBDetails
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode tmdb details: %w", err)
+	}
+
+	return &result, nil
+}
+
+// GetCredits gets cast and crew for a movie.
+func (t *TMDBClient) GetCredits(ctx context.Context, tmdbID int) (*TMDBCredits, error) {
+	t.rateLimiter.wait()
+
+	params := url.Values{}
+	params.Set("language", "en-US")
+
+	endpoint := fmt.Sprintf("%s/movie/%d/credits?%s", t.cfg.BaseURL, tmdbID, params.Encode())
+
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+
+	t.setAuth(req)
+
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("tmdb credits request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("tmdb credits status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result TMDBCredits
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode tmdb credits: %w", err)
 	}
 
 	return &result, nil

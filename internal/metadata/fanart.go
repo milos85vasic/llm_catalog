@@ -19,30 +19,30 @@ type FanartClient struct {
 
 // FanartResponse represents the Fanart.tv API response.
 type FanartResponse struct {
-	Name          string               `json:"name"`
-	TheMovieDBID  int                  `json:"themoviedb_id"`
-	ImdbID        string               `json:"imdb_id"`
-	HDMovieLogo   []FanartImage        `json:"hdmovielogo"`
-	MoviePoster   []FanartImage        `json:"movieposter"`
-	MovieArt      []FanartImage        `json:"movieart"`
-	MovieBackground []FanartImage      `json:"moviebackground"`
-	MovieBanner   []FanartImage        `json:"moviebanner"`
-	MovieDisc     []FanartImage        `json:"moviedisc"`
-	MovieThumb    []FanartImage        `json:"moviethumb"`
+	Name            string        `json:"name"`
+	TheMovieDBID    int           `json:"themoviedb_id"`
+	ImdbID          string        `json:"imdb_id"`
+	HDMovieLogo     []FanartImage `json:"hdmovielogo"`
+	MoviePoster     []FanartImage `json:"movieposter"`
+	MovieArt        []FanartImage `json:"movieart"`
+	MovieBackground []FanartImage `json:"moviebackground"`
+	MovieBanner     []FanartImage `json:"moviebanner"`
+	MovieDisc       []FanartImage `json:"moviedisc"`
+	MovieThumb      []FanartImage `json:"moviethumb"`
 }
 
 type FanartImage struct {
-	ID          string  `json:"id"`
-	URL         string  `json:"url"`
-	Lang        string  `json:"lang"`
-	Likes       int     `json:"likes"`
-	Season      string  `json:"season"`
-	Thumbnail   string  `json:"thumbnail"`
-	Height      int     `json:"height"`
-	Width       int     `json:"width"`
-	DiscType    string  `json:"disc_type"`
-	Disc        string  `json:"disc"`
-	Rating      float64 `json:"rating"`
+	ID        string  `json:"id"`
+	URL       string  `json:"url"`
+	Lang      string  `json:"lang"`
+	Likes     int     `json:"likes"`
+	Season    string  `json:"season"`
+	Thumbnail string  `json:"thumbnail"`
+	Height    int     `json:"height"`
+	Width     int     `json:"width"`
+	DiscType  string  `json:"disc_type"`
+	Disc      string  `json:"disc"`
+	Rating    float64 `json:"rating"`
 }
 
 // NewFanartClient creates a new Fanart.tv client.

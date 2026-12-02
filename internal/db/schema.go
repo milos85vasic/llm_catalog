@@ -247,9 +247,9 @@ func Migrate(database *sql.DB) error {
 // addMissingColumns adds missing columns to existing tables.
 func addMissingColumns(db *sql.DB) error {
 	columns := []struct {
-		table    string
-		column   string
-		def      string
+		table  string
+		column string
+		def    string
 	}{
 		// movies table
 		{"movies", "original_title", "TEXT"},

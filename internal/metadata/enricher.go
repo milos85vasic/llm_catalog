@@ -1,0 +1,543 @@
+package metadata
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"llm-catalog/internal/analyzer"
+	"llm-catalog/internal/config"
+	"llm-catalog/internal/llm"
+	"llm-catalog/internal/parser"
+)
+
+// NewEnricher creates a new enricher with all providers.
+func NewEnricher(
+	tmdb *TMDBClient,
+	omdb *OMDBClient,
+	fanart *FanartClient,
+	llm *llm.Client,
+	cfg config.Scanner,
+) *Enricher {
+	return &Enricher{
+		tmdb:   tmdb,
+		omdb:   omdb,
+		fanart: fanart,
+		llm:    llm,
+		cfg:    cfg,
+		logger: slog.Default(),
+	}
+}
+
+// Enrich enriches movie metadata using all available providers.
+// It validates the result and retries with fallbacks until complete or all fail.
+func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, analysis *analyzer.VideoAnalysis) (*Movie, error) {
+	var lastErr error
+
+	// Stage 1: TMDB Search with clean title + year
+	title := parsed.Title
+	year := ""
+	if parsed.Year > 0 {
+		year = fmt.Sprintf("%d", parsed.Year)
+	}
+
+	m, err := e.enrichWithTMDB(ctx, title, year)
+	if err != nil {
+		lastErr = err
+		e.logger.Warn("TMDB enrichment failed", "title", title, "year", year, "error", err)
+	} else if m != nil {
+		// Validate the result
+		if e.validateMovie(m) {
+			e.enrichArtwork(ctx, m)
+			return m, nil
+		}
+		e.logger.Warn("TMDB result failed validation", "title", title)
+	}
+
+	// Stage 2: OMDB fallback (by IMDB ID if available, or title+year)
+	if e.omdb != nil && e.omdb.cfg.APIKey != "" {
+		m, err = e.enrichWithOMDB(ctx, m, title, year)
+		if err != nil {
+			lastErr = err
+			e.logger.Warn("OMDB enrichment failed", "error", err)
+		} else if m != nil {
+			if e.validateMovie(m) {
+				e.enrichArtwork(ctx, m)
+				return m, nil
+			}
+			e.logger.Warn("OMDB result failed validation", "title", title)
+		}
+	}
+
+	// Stage 3: LLM Disambiguation (only for ambiguous content)
+	if e.llm != nil && parsed.Confidence < e.cfg.MetadataConfidenceThreshold {
+		m, err = e.enrichWithLLM(ctx, parsed, analysis)
+		if err != nil {
+			lastErr = err
+			e.logger.Warn("LLM enrichment failed", "error", err)
+		} else if m != nil {
+			if e.validateMovie(m) {
+				e.enrichArtwork(ctx, m)
+				return m, nil
+			}
+			e.logger.Warn("LLM result failed validation", "title", title)
+		}
+	}
+
+	// If we got a movie but it's incomplete, try to fill gaps
+	if m != nil {
+		m = e.fillMissingFields(ctx, m)
+		if e.validateMovie(m) {
+			return m, nil
+		}
+	}
+
+	return nil, fmt.Errorf("all enrichment failed for %q (%q): %w", title, year, lastErr)
+}
+
+func (e *Enricher) enrichWithTMDB(ctx context.Context, title, year string) (*Movie, error) {
+	// Search
+	searchResp, err := e.tmdb.SearchMovie(ctx, title, year)
+	if err != nil {
+		return nil, err
+	}
+	if searchResp == nil || len(searchResp.Results) == 0 {
+		return nil, fmt.Errorf("no TMDB results")
+	}
+
+	// Disambiguate if multiple results
+	tmdbID := e.disambiguateTMDBResults(searchResp.Results, title, year)
+	if tmdbID == 0 {
+		return nil, fmt.Errorf("could not disambiguate")
+	}
+
+	// Get full details
+	details, err := e.tmdb.GetMovieDetails(ctx, tmdbID)
+	if err != nil {
+		return nil, err
+	}
+
+	m := e.tmdbDetailsToMovie(details)
+
+	// Get alternative titles
+	if alt, err := e.tmdb.GetAlternativeTitles(ctx, tmdbID); err == nil && alt != nil {
+		for _, t := range alt.Titles {
+			if t.Title != "" && t.Title != m.CanonicalTitle {
+				m.AlternativeTitles = append(m.AlternativeTitles, t.Title)
+			}
+		}
+	}
+
+	// Get credits
+	if credits, err := e.tmdb.GetCredits(ctx, tmdbID); err == nil && credits != nil {
+		for _, c := range credits.Cast {
+			if c.Order < 15 {
+				m.Cast = append(m.Cast, CastMember{
+					Name:        c.Name,
+					Character:   c.Character,
+					Order:       c.Order,
+					ProfilePath: c.ProfilePath,
+				})
+			}
+		}
+		for _, c := range credits.Crew {
+			if c.Department == "Directing" || c.Department == "Writing" || c.Department == "Production" {
+				m.Crew = append(m.Crew, CrewMember{
+					Name:        c.Name,
+					Department:  c.Department,
+					Job:         c.Job,
+					ProfilePath: c.ProfilePath,
+				})
+			}
+		}
+
+		// Build actors string for backward compat
+		var actors []string
+		for _, c := range m.Cast {
+			if c.Character != "" {
+				actors = append(actors, fmt.Sprintf("%s as %s", c.Name, c.Character))
+			} else {
+				actors = append(actors, c.Name)
+			}
+		}
+		m.Actors = strings.Join(actors, ", ")
+	}
+
+	// Get best poster/backdrop URLs
+	if posterURL, err := e.tmdb.GetBestPosterURL(ctx, tmdbID); err == nil {
+		m.PosterPath = posterURL
+	}
+	if backdropURL, err := e.tmdb.GetBestBackdropURL(ctx, tmdbID); err == nil {
+		m.BackdropPath = backdropURL
+	}
+
+	m.EnrichmentSources = append(m.EnrichmentSources, "tmdb")
+	m.EnrichmentVersion = 1
+	m.LastEnrichedAt = time.Now().UTC().Format(time.RFC3339)
+
+	return m, nil
+}
+
+func (e *Enricher) disambiguateTMDBResults(results []TMDBMovie, title, year string) int {
+	if len(results) == 1 {
+		return results[0].ID
+	}
+
+	// Score each result
+	type scored struct {
+		id    int
+		score float64
+	}
+
+	var scoredResults []scored
+	for _, r := range results {
+		score := 0.0
+
+		// Title similarity
+		if strings.EqualFold(r.Title, title) {
+			score += 100
+		} else if strings.Contains(strings.ToLower(r.Title), strings.ToLower(title)) {
+			score += 50
+		}
+
+		// Year match
+		if year != "" && r.ReleaseDate != "" {
+			if strings.HasPrefix(r.ReleaseDate, year) {
+				score += 30
+			}
+		}
+
+		// Popularity
+		score += r.Popularity * 0.1
+		score += r.VoteAverage * 2
+
+		scoredResults = append(scoredResults, scored{id: r.ID, score: score})
+	}
+
+	// Return highest scored
+	best := scoredResults[0]
+	for _, s := range scoredResults[1:] {
+		if s.score > best.score {
+			best = s
+		}
+	}
+
+	return best.id
+}
+
+func (e *Enricher) tmdbDetailsToMovie(d *TMDBDetails) *Movie {
+	m := &Movie{
+		TMDBID:           d.ID,
+		IMDBID:           d.IMDBID,
+		CanonicalTitle:   d.Title,
+		OriginalTitle:    d.OriginalTitle,
+		Plot:             d.Overview,
+		Tagline:          d.Tagline,
+		Language:         d.OriginalLanguage,
+		ReleaseDate:      d.ReleaseDate,
+		Runtime:          d.Runtime,
+		ScoreTMDb:        d.VoteAverage,
+		PosterPath:       d.PosterPath,
+		BackdropPath:     d.BackdropPath,
+		EnrichmentStatus: "partial",
+	}
+
+	if d.ReleaseDate != "" {
+		if y, err := strconv.Atoi(d.ReleaseDate[:4]); err == nil {
+			m.Year = y
+		}
+	}
+
+	for _, g := range d.Genres {
+		m.Genres = append(m.Genres, g.Name)
+	}
+
+	if len(d.ProductionCountries) > 0 {
+		for _, pc := range d.ProductionCountries {
+			m.OriginCountry = append(m.OriginCountry, pc.ISO3166_1)
+		}
+	}
+
+	// Process release dates for certifications
+	if d.ReleaseDates.Results != nil {
+		for _, rd := range d.ReleaseDates.Results {
+			for _, r := range rd.ReleaseDates {
+				if r.Certification != "" {
+					if m.Certifications == nil {
+						m.Certifications = make(map[string]string)
+					}
+					m.Certifications[rd.ISO3166_1] = r.Certification
+				}
+				if r.ReleaseDate != "" && m.ReleaseDate == "" {
+					m.ReleaseDate = r.ReleaseDate
+				}
+			}
+		}
+	}
+
+	// Process watch providers
+	if d.WatchProviders.Results != nil {
+		m.WatchProviders = make(map[string][]string)
+		for country, wp := range d.WatchProviders.Results {
+			var providers []string
+			for _, p := range wp.Flatrate {
+				providers = append(providers, p.ProviderName)
+			}
+			for _, p := range wp.Rent {
+				providers = append(providers, p.ProviderName+" (rent)")
+			}
+			for _, p := range wp.Buy {
+				providers = append(providers, p.ProviderName+" (buy)")
+			}
+			if len(providers) > 0 {
+				m.WatchProviders[country] = providers
+			}
+		}
+	}
+
+	return m
+}
+
+func (e *Enricher) enrichWithOMDB(ctx context.Context, existing *Movie, title, year string) (*Movie, error) {
+	var omdbResp *OMDBResponse
+	var err error
+
+	// Try by IMDB ID first if we have it
+	if existing != nil && existing.IMDBID != "" {
+		omdbResp, err = e.omdb.SearchByIMDBID(ctx, existing.IMDBID)
+	} else {
+		omdbResp, err = e.omdb.SearchByTitle(ctx, title, year)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	if omdbResp == nil {
+		return nil, fmt.Errorf("no OMDB result")
+	}
+
+	m := omdbResp.ToMovie()
+
+	// Merge with existing if we have one
+	if existing != nil {
+		m = e.mergeMovies(existing, m)
+	}
+
+	m.EnrichmentSources = append(m.EnrichmentSources, "omdb")
+
+	return m, nil
+}
+
+func (e *Enricher) enrichWithLLM(ctx context.Context, parsed *parser.ParsedFilename, analysis *analyzer.VideoAnalysis) (*Movie, error) {
+	if e.llm == nil {
+		return nil, fmt.Errorf("LLM client not configured")
+	}
+
+	// Build prompt with all available info
+	prompt := e.buildLLMPrompt(parsed, analysis)
+
+	ident, err := e.llm.IdentifyMovie(prompt)
+	if err != nil {
+		return nil, err
+	}
+
+	// Now enrich with TMDB using LLM result
+	return e.enrichWithTMDB(ctx, ident.Title, fmt.Sprintf("%d", ident.Year))
+}
+
+func (e *Enricher) buildLLMPrompt(parsed *parser.ParsedFilename, analysis *analyzer.VideoAnalysis) string {
+	var parts []string
+	parts = append(parts, fmt.Sprintf("Identify the movie from this filename: %s", parsed.RawParts))
+	parts = append(parts, fmt.Sprintf("Parsed title: %s", parsed.Title))
+	if parsed.Year > 0 {
+		parts = append(parts, fmt.Sprintf("Year: %d", parsed.Year))
+	}
+	parts = append(parts, fmt.Sprintf("Quality hint: %s", parsed.QualityHint))
+	parts = append(parts, fmt.Sprintf("Source hint: %s", parsed.SourceHint))
+	parts = append(parts, fmt.Sprintf("Codec hint: %s", parsed.CodecHint))
+
+	if analysis != nil && analysis.VideoStream != nil {
+		parts = append(parts, fmt.Sprintf("Video: %s %dx%d %s", analysis.VideoStream.CodecName, analysis.VideoStream.Width, analysis.VideoStream.Height, analysis.VideoStream.HDRType))
+		if len(analysis.AudioStreams) > 0 {
+			parts = append(parts, fmt.Sprintf("Audio: %s %dch", analysis.AudioStreams[0].CodecName, analysis.AudioStreams[0].Channels))
+		}
+	}
+
+	parts = append(parts, "Return JSON: {title, year, confidence}")
+
+	return strings.Join(parts, "\n")
+}
+
+func (e *Enricher) enrichArtwork(ctx context.Context, m *Movie) {
+	if e.fanart == nil || e.fanart.cfg.APIKey == "" {
+		return
+	}
+	if m.TMDBID == 0 {
+		return
+	}
+
+	// Get logos, clearart, discart
+	if logoURL, err := e.fanart.GetBestLogo(ctx, m.TMDBID); err == nil && logoURL != "" {
+		m.LogoPath = logoURL
+	}
+	if clearartURL, err := e.fanart.GetBestClearart(ctx, m.TMDBID); err == nil && clearartURL != "" {
+		m.ClearartPath = clearartURL
+	}
+	if discartURL, err := e.fanart.GetBestDiscart(ctx, m.TMDBID); err == nil && discartURL != "" {
+		m.DiscartPath = discartURL
+	}
+}
+
+func (e *Enricher) validateMovie(m *Movie) bool {
+	if m == nil {
+		return false
+	}
+	if m.CanonicalTitle == "" || len(m.CanonicalTitle) < 2 {
+		return false
+	}
+	if m.Year < 1888 || m.Year > time.Now().Year()+2 {
+		return false
+	}
+	if m.TMDBID <= 0 {
+		return false
+	}
+	if m.IMDBID == "" || !strings.HasPrefix(m.IMDBID, "tt") || len(m.IMDBID) < 7 {
+		return false
+	}
+	if m.Plot == "" || len(m.Plot) < 50 {
+		return false
+	}
+	if m.Language == "" || len(m.Language) != 2 {
+		return false
+	}
+	if m.Actors == "" && len(m.Cast) == 0 {
+		return false
+	}
+	if m.ScoreIMDB < 0 || m.ScoreIMDB > 10 {
+		return false
+	}
+	if m.ScoreRottenTomatoes < 0 || m.ScoreRottenTomatoes > 100 {
+		return false
+	}
+	if m.ScoreMetacritic < 0 || m.ScoreMetacritic > 100 {
+		return false
+	}
+	if m.PosterPath == "" || !strings.Contains(m.PosterPath, "image.tmdb.org/t/p/original") {
+		return false
+	}
+	if len(m.Genres) == 0 {
+		return false
+	}
+	if len(m.Cast) == 0 {
+		return false
+	}
+	if m.Runtime <= 0 {
+		return false
+	}
+
+	m.EnrichmentStatus = "complete"
+	return true
+}
+
+func (e *Enricher) fillMissingFields(ctx context.Context, m *Movie) *Movie {
+	// If we have TMDB ID but missing some fields, try to fetch them
+	if m.TMDBID > 0 {
+		if details, err := e.tmdb.GetMovieDetails(ctx, m.TMDBID); err == nil {
+			// Fill in missing fields from details
+			if m.Plot == "" {
+				m.Plot = details.Overview
+			}
+			if m.Runtime == 0 {
+				m.Runtime = details.Runtime
+			}
+			if len(m.Genres) == 0 {
+				for _, g := range details.Genres {
+					m.Genres = append(m.Genres, g.Name)
+				}
+			}
+			if len(m.Cast) == 0 {
+				if credits, err := e.tmdb.GetCredits(ctx, m.TMDBID); err == nil && credits != nil {
+					for _, c := range credits.Cast {
+						if c.Order < 15 {
+							m.Cast = append(m.Cast, CastMember{
+								Name:        c.Name,
+								Character:   c.Character,
+								Order:       c.Order,
+								ProfilePath: c.ProfilePath,
+							})
+						}
+					}
+				}
+			}
+			if m.Actors == "" && len(m.Cast) > 0 {
+				var actors []string
+				for _, c := range m.Cast {
+					if c.Character != "" {
+						actors = append(actors, fmt.Sprintf("%s as %s", c.Name, c.Character))
+					} else {
+						actors = append(actors, c.Name)
+					}
+				}
+				m.Actors = strings.Join(actors, ", ")
+			}
+		}
+	}
+	return m
+}
+
+func (e *Enricher) mergeMovies(base, overlay *Movie) *Movie {
+	// Non-empty overlay fields override base
+	if overlay.CanonicalTitle != "" {
+		base.CanonicalTitle = overlay.CanonicalTitle
+	}
+	if overlay.Year > 0 {
+		base.Year = overlay.Year
+	}
+	if overlay.IMDBID != "" {
+		base.IMDBID = overlay.IMDBID
+	}
+	if overlay.Plot != "" && len(overlay.Plot) > len(base.Plot) {
+		base.Plot = overlay.Plot
+	}
+	if overlay.Actors != "" {
+		base.Actors = overlay.Actors
+	}
+	if overlay.ScoreIMDB > 0 {
+		base.ScoreIMDB = overlay.ScoreIMDB
+	}
+	if overlay.ScoreRottenTomatoes > 0 {
+		base.ScoreRottenTomatoes = overlay.ScoreRottenTomatoes
+	}
+	if overlay.ScoreMetacritic > 0 {
+		base.ScoreMetacritic = overlay.ScoreMetacritic
+	}
+	if overlay.PosterPath != "" {
+		base.PosterPath = overlay.PosterPath
+	}
+	if overlay.BackdropPath != "" {
+		base.BackdropPath = overlay.BackdropPath
+	}
+	if len(overlay.Genres) > 0 {
+		base.Genres = overlay.Genres
+	}
+	if len(overlay.Cast) > 0 {
+		base.Cast = overlay.Cast
+	}
+	if overlay.Runtime > 0 {
+		base.Runtime = overlay.Runtime
+	}
+	if overlay.Certifications != nil {
+		base.Certifications = overlay.Certifications
+	}
+	if overlay.ReleaseDates != nil {
+		base.ReleaseDates = overlay.ReleaseDates
+	}
+	if overlay.WatchProviders != nil {
+		base.WatchProviders = overlay.WatchProviders
+	}
+	base.EnrichmentSources = append(base.EnrichmentSources, overlay.EnrichmentSources...)
+	return base
+}

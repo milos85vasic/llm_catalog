@@ -13,14 +13,15 @@ import (
 	"time"
 
 	"llm-catalog/internal/config"
+	"llm-catalog/internal/llm"
 )
 
 // Movie holds enriched movie details from open-source APIs.
 type Movie struct {
 	// Core IDs
-	TMDBID        int
-	IMDBID        string
-	TVDBID        int
+	TMDBID int
+	IMDBID string
+	TVDBID int
 
 	// Titles
 	CanonicalTitle    string
@@ -28,17 +29,17 @@ type Movie struct {
 	AlternativeTitles []string
 
 	// Basic
-	Year           int
-	ReleaseDate    string
-	Runtime        int
-	Plot           string
-	Tagline        string
-	Language       string
-	OriginCountry  []string
+	Year          int
+	ReleaseDate   string
+	Runtime       int
+	Plot          string
+	Tagline       string
+	Language      string
+	OriginCountry []string
 
 	// Genres & Keywords
-	Genres    []string
-	Keywords  []string
+	Genres   []string
+	Keywords []string
 
 	// Ratings
 	ScoreIMDB           float64
@@ -47,21 +48,21 @@ type Movie struct {
 	ScoreTMDb           float64
 
 	// People
-	Cast  []CastMember
-	Crew  []CrewMember
+	Cast   []CastMember
+	Crew   []CrewMember
 	Actors string // Comma-separated for backward compat
 
 	// Artwork (URLs at original resolution)
-	PosterPath      string
-	BackdropPath    string
-	LogoPath        string
-	ClearartPath    string
-	DiscartPath     string
-	LocalPosterPath string
+	PosterPath        string
+	BackdropPath      string
+	LogoPath          string
+	ClearartPath      string
+	DiscartPath       string
+	LocalPosterPath   string
 	LocalBackdropPath string
-	LocalLogoPath   string
+	LocalLogoPath     string
 	LocalClearartPath string
-	LocalDiscartPath string
+	LocalDiscartPath  string
 
 	// Release Info
 	Certifications map[string]string
@@ -89,19 +90,19 @@ type CastMember struct {
 
 // CrewMember represents a crew member.
 type CrewMember struct {
-	Name       string `json:"name"`
-	Department string `json:"department"`
-	Job        string `json:"job"`
+	Name        string `json:"name"`
+	Department  string `json:"department"`
+	Job         string `json:"job"`
 	ProfilePath string `json:"profile_path"`
 }
 
 // ReleaseDate represents a release date with certification.
 type ReleaseDate struct {
-	ISO3166_1    string `json:"iso_3166_1"`
-	ReleaseDate  string `json:"release_date"`
+	ISO3166_1     string `json:"iso_3166_1"`
+	ReleaseDate   string `json:"release_date"`
 	Certification string `json:"certification"`
-	Type         int    `json:"type"`
-	Note         string `json:"note"`
+	Type          int    `json:"type"`
+	Note          string `json:"note"`
 }
 
 // Provider is a movie metadata source.
@@ -126,10 +127,14 @@ type OMDB struct {
 	rateLimiter *rateLimiter
 }
 
-// Enricher tries providers in order until one succeeds.
+// Enricher chains multiple metadata providers with validation.
 type Enricher struct {
-	providers []Provider
-	logger    *slog.Logger
+	tmdb   *TMDBClient
+	omdb   *OMDBClient
+	fanart *FanartClient
+	llm    *llm.Client
+	cfg    config.Scanner
+	logger *slog.Logger
 }
 
 // rateLimiter is a simple token bucket for API rate limiting.
@@ -174,9 +179,9 @@ func (rl *rateLimiter) wait() {
 	}
 }
 
-// NewTMDB creates a TMDB provider.
-func NewTMDB(cfg config.TMDB) *TMDB {
-	return &TMDB{
+// NewTMDB creates a TMDB provider client.
+func NewTMDB(cfg config.TMDB) *TMDBClient {
+	return &TMDBClient{
 		cfg:         cfg,
 		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
@@ -184,48 +189,22 @@ func NewTMDB(cfg config.TMDB) *TMDB {
 	}
 }
 
-// NewOMDB creates an OMDB provider.
-func NewOMDB(cfg config.OMDB) *OMDB {
-	return &OMDB{
+// NewOMDB creates an OMDB provider client.
+func NewOMDB(cfg config.OMDB) *OMDBClient {
+	return &OMDBClient{
 		cfg:         cfg,
 		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
 }
 
-// NewEnricher creates an Enricher with providers in preference order.
-func NewEnricher(tmdb *TMDB, omdb *OMDB, enableOMDB bool) *Enricher {
-	providers := []Provider{tmdb}
-	if enableOMDB && omdb.cfg.APIKey != "" {
-		providers = append(providers, omdb)
+// NewFanart creates a Fanart.tv provider.
+func NewFanart(cfg config.FanartTV) *FanartClient {
+	return &FanartClient{
+		cfg:         cfg,
+		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
-	return &Enricher{
-		providers: providers,
-		logger:    slog.Default(),
-	}
-}
-
-// Enrich looks up a movie by title/year, trying providers in order.
-func (e *Enricher) Enrich(title, year string) (*Movie, error) {
-	var lastErr error
-	for _, p := range e.providers {
-		m, err := p.Search(title, year)
-		if err != nil {
-			lastErr = err
-			e.logger.Warn("provider search failed", "provider", p.Name(), "error", err)
-			continue
-		}
-		if m != nil {
-			// Enrich with full details if we have a TMDB ID
-			if m.TMDBID > 0 {
-				if detail, err := p.Details(m.TMDBID); err == nil && detail != nil {
-					return detail, nil
-				}
-			}
-			return m, nil
-		}
-	}
-	return nil, fmt.Errorf("all providers failed for %q (%q): %w", title, year, lastErr)
 }
 
 func (t *TMDB) Name() string { return "tmdb" }
