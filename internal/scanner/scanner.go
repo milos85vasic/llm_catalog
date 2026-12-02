@@ -340,7 +340,7 @@ func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share 
 	var framePaths []string
 
 	if movie.PosterPath != "" {
-		posterURL := s.posterURL(movie.PosterPath)
+		posterURL := s.posterURL(movie.PosterPath, s.cfg.Assets.CoverSize)
 		coverPath, err = s.ast.DownloadCover(int(movieID), posterURL)
 		if err != nil {
 			slog.Warn("cover download failed", "movie", movie.CanonicalTitle, "error", err)
@@ -389,8 +389,8 @@ func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share 
 	return nil
 }
 
-func (s *Scanner) posterURL(posterPath string) string {
-	return "https://image.tmdb.org/t/p/w500" + posterPath
+func (s *Scanner) posterURL(posterPath string, size string) string {
+	return "https://image.tmdb.org/t/p/" + size + posterPath
 }
 
 func (s *Scanner) computeFingerprint(share *smb2.Share, filePath string, fileSize int64, modTime time.Time) (string, error) {

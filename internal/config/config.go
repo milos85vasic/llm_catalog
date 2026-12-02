@@ -36,6 +36,7 @@ type Assets struct {
 	CoversDir               string `yaml:"covers_dir"`
 	ThumbnailsDir           string `yaml:"thumbnails_dir"`
 	FramesDir               string `yaml:"frames_dir"`
+	CoverSize               string `yaml:"cover_size"`
 	ThumbnailLowHeight      int    `yaml:"thumbnail_low_height"`
 	ThumbnailHighHeight     int    `yaml:"thumbnail_high_height"`
 	ThumbnailQuality        int    `yaml:"thumbnail_quality"`
@@ -46,13 +47,13 @@ type Assets struct {
 
 // Scanner config.
 type Scanner struct {
-	WorkerCount             int      `yaml:"worker_count"`
-	RootDivisionDepth       int      `yaml:"root_division_depth"`
-	SkipUnchanged           bool     `yaml:"skip_unchanged"`
-	HashAlgorithm           string   `yaml:"hash_algorithm"`
-	VideoExtensions         []string `yaml:"video_extensions"`
-	SubtitleExtensions      []string `yaml:"subtitle_extensions"`
-	MetadataConfidenceThreshold float64 `yaml:"metadata_confidence_threshold"`
+	WorkerCount                 int      `yaml:"worker_count"`
+	RootDivisionDepth           int      `yaml:"root_division_depth"`
+	SkipUnchanged               bool     `yaml:"skip_unchanged"`
+	HashAlgorithm               string   `yaml:"hash_algorithm"`
+	VideoExtensions             []string `yaml:"video_extensions"`
+	SubtitleExtensions          []string `yaml:"subtitle_extensions"`
+	MetadataConfidenceThreshold float64  `yaml:"metadata_confidence_threshold"`
 }
 
 // TMDB config.
@@ -158,6 +159,9 @@ func (c *Config) validate() error {
 	}
 	if c.TMDB.RateLimitPerSecond <= 0 {
 		c.TMDB.RateLimitPerSecond = 4
+	}
+	if c.Assets.CoverSize == "" {
+		c.Assets.CoverSize = "original"
 	}
 	return nil
 }

@@ -306,5 +306,3 @@ func parseIdentification(content string) (*IdentificationResult, error) {
 	}
 	return &result, nil
 }
-
-

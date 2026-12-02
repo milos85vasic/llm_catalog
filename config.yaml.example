@@ -35,6 +35,9 @@ assets:
   covers_dir: "covers"
   thumbnails_dir: "thumbnails"
   frames_dir: "frames"
+  # Cover asset resolution: "original" downloads the highest-resolution TMDB poster
+  # suitable for 4k/8k display backgrounds. Clients resize/cache to optimized sizes.
+  cover_size: "original"
   thumbnail_low_height: 180
   thumbnail_high_height: 720
   thumbnail_quality: 85

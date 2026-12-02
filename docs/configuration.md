@@ -40,6 +40,7 @@ One or more endpoints to scan. All are merged into a single consistent catalogue
 | covers_dir | string | Covers subdirectory |
 | thumbnails_dir | string | Thumbnails subdirectory |
 | frames_dir | string | Video frames subdirectory |
+| cover_size | string | Cover resolution: `original` downloads highest-resolution TMDB poster suitable for 4k/8k backgrounds; clients resize/cache to optimized sizes |
 | thumbnail_low_height | int | Low-quality thumbnail height (px) |
 | thumbnail_high_height | int | High-quality thumbnail height (px) |
 | thumbnail_quality | int | JPEG quality 1–100 |
