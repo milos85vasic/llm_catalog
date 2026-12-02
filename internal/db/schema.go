@@ -1,0 +1,153 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+)
+
+// Schema is the full DDL for the movie catalogue.
+const Schema = `
+PRAGMA journal_mode=WAL;
+
+CREATE TABLE IF NOT EXISTS movies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    canonical_title TEXT NOT NULL,
+    year INTEGER,
+    tmdb_id INTEGER,
+    imdb_id TEXT,
+    plot TEXT,
+    language TEXT,
+    actors TEXT,
+    score_imdb REAL,
+    score_rotten_tomatoes REAL,
+    total_versions INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS movie_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    movie_id INTEGER NOT NULL REFERENCES movies(id),
+    endpoint_id TEXT NOT NULL,
+    directory_path TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    remote_url TEXT NOT NULL,
+    quality TEXT,
+    subtitle_languages TEXT,
+    cover_path TEXT,
+    thumbnail_low_path TEXT,
+    thumbnail_high_path TEXT,
+    frame_paths TEXT,
+    fingerprint TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subtitles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL REFERENCES movie_versions(id),
+    language TEXT,
+    path TEXT,
+    format TEXT
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL REFERENCES movie_versions(id),
+    type TEXT NOT NULL,
+    path TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    file_size INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS scan_state (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    directory_path TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    scanned_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scan_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    endpoint_id TEXT,
+    event TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_movies_title ON movies(canonical_title);
+CREATE INDEX IF NOT EXISTS idx_versions_movie ON movie_versions(movie_id);
+CREATE INDEX IF NOT EXISTS idx_versions_endpoint ON movie_versions(endpoint_id);
+CREATE INDEX IF NOT EXISTS idx_subtitles_version ON subtitles(version_id);
+CREATE INDEX IF NOT EXISTS idx_assets_version ON assets(version_id);
+CREATE INDEX IF NOT EXISTS idx_scan_state_file ON scan_state(file_path);
+CREATE INDEX IF NOT EXISTS idx_scan_logs_endpoint ON scan_logs(endpoint_id);
+`
+
+// Open opens (or creates) the SQLite database at the given path.
+func Open(path string) (*sql.DB, error) {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("create data dir %s: %w", dir, err)
+		}
+	}
+
+	dsn := path + "?_journal_mode=WAL&_foreign_keys=on"
+	slog.Debug("opening database", "path", path)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ping sqlite: %w", err)
+	}
+
+	return db, nil
+}
+
+// Migrate applies the schema to the database.
+func Migrate(database *sql.DB) error {
+	if _, err := database.Exec(Schema); err != nil {
+		return fmt.Errorf("apply schema: %w", err)
+	}
+	slog.Info("database schema migrated")
+	return nil
+}
+
+// Reset deletes the database file and recreates it with a fresh schema.
+func Reset(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove database: %w", err)
+	}
+	database, err := Open(path)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	return Migrate(database)
+}
+
+// CatalogStats holds summary statistics for the catalogue.
+type CatalogStats struct {
+	MovieCount   int
+	VersionCount int
+}
+
+// Stats reads catalogue summary statistics.
+func Stats(database *sql.DB) (CatalogStats, error) {
+	var s CatalogStats
+	if err := database.QueryRow("SELECT COUNT(*) FROM movies").Scan(&s.MovieCount); err != nil {
+		return s, err
+	}
+	if err := database.QueryRow("SELECT COUNT(*) FROM movie_versions").Scan(&s.VersionCount); err != nil {
+		return s, err
+	}
+	return s, nil
+}
