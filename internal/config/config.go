@@ -96,6 +96,14 @@ type LLM struct {
 	OnlyOnAmbiguous bool   `yaml:"only_on_ambiguous"`
 }
 
+// FanartTV config.
+type FanartTV struct {
+	APIKey             string `yaml:"api_key"`
+	BaseURL            string `yaml:"base_url"`
+	TimeoutSeconds     int    `yaml:"timeout_seconds"`
+	RateLimitPerSecond int    `yaml:"rate_limit_per_second"`
+}
+
 // OpenCV config.
 type OpenCV struct {
 	Enabled                bool    `yaml:"enabled"`

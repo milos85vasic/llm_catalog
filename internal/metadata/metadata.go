@@ -17,22 +17,91 @@ import (
 
 // Movie holds enriched movie details from open-source APIs.
 type Movie struct {
-	TMDBID            int
-	IMDBID            string
+	// Core IDs
+	TMDBID        int
+	IMDBID        string
+	TVDBID        int
+
+	// Titles
 	CanonicalTitle    string
-	Year              int
-	Plot              string
-	Language          string
-	Actors            string
-	ScoreIMDB         float64
-	ScoreRottenTomato float64
-	PosterPath        string
-	BackdropPath      string
-	ReleaseDate       string
-	Runtime           int
-	Genres            []string
+	OriginalTitle     string
+	AlternativeTitles []string
+
+	// Basic
+	Year           int
+	ReleaseDate    string
+	Runtime        int
+	Plot           string
+	Tagline        string
+	Language       string
+	OriginCountry  []string
+
+	// Genres & Keywords
+	Genres    []string
+	Keywords  []string
+
+	// Ratings
+	ScoreIMDB           float64
+	ScoreRottenTomatoes int
+	ScoreMetacritic     int
+	ScoreTMDb           float64
+
+	// People
+	Cast  []CastMember
+	Crew  []CrewMember
+	Actors string // Comma-separated for backward compat
+
+	// Artwork (URLs at original resolution)
+	PosterPath      string
+	BackdropPath    string
+	LogoPath        string
+	ClearartPath    string
+	DiscartPath     string
+	LocalPosterPath string
+	LocalBackdropPath string
+	LocalLogoPath   string
+	LocalClearartPath string
+	LocalDiscartPath string
+
+	// Release Info
+	Certifications map[string]string
+	ReleaseDates   []ReleaseDate
+	WatchProviders map[string][]string
+
+	// Status
+	EnrichmentStatus  string
+	EnrichmentVersion int
+	LastEnrichedAt    string
+	EnrichmentSources []string
+
+	// Subtitle languages (for backward compat)
 	SubtitleLanguages []string
 	Quality           string
+}
+
+// CastMember represents a cast member with character.
+type CastMember struct {
+	Name        string `json:"name"`
+	Character   string `json:"character"`
+	Order       int    `json:"order"`
+	ProfilePath string `json:"profile_path"`
+}
+
+// CrewMember represents a crew member.
+type CrewMember struct {
+	Name       string `json:"name"`
+	Department string `json:"department"`
+	Job        string `json:"job"`
+	ProfilePath string `json:"profile_path"`
+}
+
+// ReleaseDate represents a release date with certification.
+type ReleaseDate struct {
+	ISO3166_1    string `json:"iso_3166_1"`
+	ReleaseDate  string `json:"release_date"`
+	Certification string `json:"certification"`
+	Type         int    `json:"type"`
+	Note         string `json:"note"`
 }
 
 // Provider is a movie metadata source.
@@ -449,7 +518,7 @@ func (o *OMDB) Search(title, year string) (*Movie, error) {
 		if r.Source == "Rotten Tomatoes" {
 			if v := strings.TrimSuffix(r.Value, "%"); v != "" {
 				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					m.ScoreRottenTomato = f
+					m.ScoreRottenTomatoes = int(f)
 				}
 			}
 		}

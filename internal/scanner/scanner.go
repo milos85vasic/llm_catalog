@@ -427,7 +427,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		Language:            movie.Language,
 		Actors:              movie.Actors,
 		ScoreIMDB:           movie.ScoreIMDB,
-		ScoreRottenTomatoes: movie.ScoreRottenTomato,
+		ScoreRottenTomatoes: movie.ScoreRottenTomatoes,
 	}
 	movieID, err := db.UpsertMovieTx(tx, movieRow)
 	if err != nil {

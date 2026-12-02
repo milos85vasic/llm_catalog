@@ -115,6 +115,15 @@ omdb:
   rate_limit_per_second: 1
 
 # ---------------------------------------------------------------------------
+# Fanart.tv — high-quality artwork (logos, clearart, discart)
+# ---------------------------------------------------------------------------
+fanart_tv:
+  api_key: "YOUR_FANART_TV_API_KEY"
+  base_url: "https://webservice.fanart.tv/v3"
+  timeout_seconds: 15
+  rate_limit_per_second: 1
+
+# ---------------------------------------------------------------------------
 # LLM — configurable provider chain, sorted by preference (top first)
 # ---------------------------------------------------------------------------
 llm:

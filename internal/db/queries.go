@@ -17,7 +17,7 @@ type MovieRow struct {
 	Language            string
 	Actors              string
 	ScoreIMDB           float64
-	ScoreRottenTomatoes float64
+	ScoreRottenTomatoes int
 	TotalVersions       int
 	CreatedAt           string
 	UpdatedAt           string
