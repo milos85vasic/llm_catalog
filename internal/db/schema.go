@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Schema is the full DDL for the movie catalogue.
@@ -88,6 +89,11 @@ CREATE INDEX IF NOT EXISTS idx_assets_version ON assets(version_id);
 CREATE INDEX IF NOT EXISTS idx_scan_state_file ON scan_state(file_path);
 CREATE INDEX IF NOT EXISTS idx_scan_logs_endpoint ON scan_logs(endpoint_id);
 `
+
+// now returns the current UTC time formatted for SQLite storage.
+func now() string {
+	return time.Now().UTC().Format("2006-01-02T15:04:05Z")
+}
 
 // Open opens (or creates) the SQLite database at the given path.
 func Open(path string) (*sql.DB, error) {
