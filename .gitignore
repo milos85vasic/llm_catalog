@@ -1,6 +1,7 @@
 # Compiled Go binaries
 catalog
 catalog-scan
+fcm
 *.exe
 *.exe~
 *.dll

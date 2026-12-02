@@ -148,6 +148,20 @@ func ReadFile(share *smb2.Share, filePath string) ([]byte, error) {
 	return data, nil
 }
 
+// FileExists checks whether a file exists on the share.
+func FileExists(share *smb2.Share, filePath string) (bool, error) {
+	cleanPath := strings.TrimPrefix(filePath, "/")
+	f, err := share.Open(cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open file %q: %w", filePath, err)
+	}
+	f.Close()
+	return true, nil
+}
+
 // HashFile computes a SHA256 hash of a file on the share.
 func HashFile(share *smb2.Share, filePath string, h hash.Hash) (string, error) {
 	f, err := share.Open(filePath)

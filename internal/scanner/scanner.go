@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"log/slog"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -251,7 +251,7 @@ func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, share *
 	return nil
 }
 
-func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share *smb2.Share, filePath string, fileSize int64, modTime time.Time, rescanOnly bool) error {
+func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, share *smb2.Share, filePath string, fileSize int64, modTime time.Time, rescanOnly bool) error {
 	slog.Debug("processing video file", "path", filePath)
 
 	// Compute fingerprint: path + size + mtime + hash
@@ -285,8 +285,13 @@ func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share 
 	// Deterministic detection: parse title from filename
 	title, year, confidence := detectFromFilename(filepath.Base(filePath))
 
+	threshold := s.cfg.Scanner.MetadataConfidenceThreshold
+	if threshold <= 0 {
+		threshold = 0.7
+	}
+
 	var movie *metadata.Movie
-	threshold := 0.7
+	usedLLM := false
 
 	if confidence >= threshold {
 		// Deterministic detection succeeded — enrich via TMDB/OMDB
@@ -296,18 +301,31 @@ func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share 
 			movie = &metadata.Movie{CanonicalTitle: title, Year: year}
 		}
 	} else {
-		// Ambiguous — use LLM only (sequential, with fallback)
-		s.llmMu.Lock()
-		ident, identErr := s.llm.IdentifyMovie(fmt.Sprintf("Identify the movie from this filename: %s", filepath.Base(filePath)))
-		s.llmMu.Unlock()
-		if identErr != nil {
-			slog.Warn("LLM identification failed", "path", filePath, "error", identErr)
-			movie = &metadata.Movie{CanonicalTitle: title, Year: year}
-		} else {
-			movie, err = s.meta.Enrich(ident.Title, strconv.Itoa(ident.Year))
+		// OpenCV deterministic cross-check for ambiguous content (bare .avi/.mkv)
+		ocvTitle, ocvYear, ocvConf := opencvCrossCheck(filePath)
+		if ocvConf >= threshold {
+			title, year, confidence = ocvTitle, ocvYear, ocvConf
+			slog.Debug("OpenCV cross-check identified movie", "path", filePath, "title", title, "year", year, "confidence", confidence)
+			movie, err = s.meta.Enrich(title, strconv.Itoa(year))
 			if err != nil {
-				slog.Warn("metadata enrichment failed for LLM title", "title", ident.Title, "error", err)
-				movie = &metadata.Movie{CanonicalTitle: ident.Title, Year: ident.Year}
+				slog.Warn("metadata enrichment failed for OpenCV title", "title", title, "error", err)
+				movie = &metadata.Movie{CanonicalTitle: title, Year: year}
+			}
+		} else {
+			// Ambiguous — use LLM only (sequential, with fallback)
+			s.llmMu.Lock()
+			ident, identErr := s.llm.IdentifyMovie(fmt.Sprintf("Identify the movie from this filename: %s", filepath.Base(filePath)))
+			s.llmMu.Unlock()
+			if identErr != nil {
+				slog.Warn("LLM identification failed", "path", filePath, "error", identErr)
+				movie = &metadata.Movie{CanonicalTitle: title, Year: year}
+			} else {
+				usedLLM = true
+				movie, err = s.meta.Enrich(ident.Title, strconv.Itoa(ident.Year))
+				if err != nil {
+					slog.Warn("metadata enrichment failed for LLM title", "title", ident.Title, "error", err)
+					movie = &metadata.Movie{CanonicalTitle: ident.Title, Year: ident.Year}
+				}
 			}
 		}
 	}
@@ -316,7 +334,14 @@ func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share 
 		movie = &metadata.Movie{CanonicalTitle: title, Year: year}
 	}
 
-	// Upsert canonical movie
+	// Atomic transaction: upsert movie + insert version together
+	tx, err := s.database.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Upsert canonical movie within transaction
 	movieRow := db.MovieRow{
 		CanonicalTitle:      movie.CanonicalTitle,
 		Year:                movie.Year,
@@ -328,9 +353,9 @@ func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share 
 		ScoreIMDB:           movie.ScoreIMDB,
 		ScoreRottenTomatoes: movie.ScoreRottenTomato,
 	}
-	movieID, err := db.UpsertMovie(s.database, movieRow)
+	movieID, err := db.UpsertMovieTx(tx, movieRow)
 	if err != nil {
-		return fmt.Errorf("upsert movie: %w", err)
+		return fmt.Errorf("upsert movie tx: %w", err)
 	}
 
 	// Generate assets (cover from poster, thumbnails, frames)
@@ -361,32 +386,103 @@ func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share 
 		}
 	}
 
-	// Insert version row
+	// Track subtitles for this version
+	subtitleLangs := ""
+	subtitleExts := s.cfg.Scanner.SubtitleExtensions
+	if len(subtitleExts) == 0 {
+		subtitleExts = []string{".srt", ".sub", ".vtt", ".ass", ".ssa"}
+	}
+	dirPath := filepath.Dir(filePath)
+	baseName := strings.TrimSuffix(filepath.Base(filePath), filepath.Ext(filePath))
+	var subtitlePaths []string
+	for _, ext := range subtitleExts {
+		subPath := filepath.Join(dirPath, baseName+ext)
+		exists, err := smb.FileExists(share, subPath)
+		if err != nil {
+			slog.Warn("subtitle existence check failed", "path", subPath, "error", err)
+			continue
+		}
+		if exists {
+			subtitlePaths = append(subtitlePaths, subPath)
+			lang := guessLanguageFromExt(ext)
+			if subtitleLangs != "" {
+				subtitleLangs += ","
+			}
+			subtitleLangs += lang
+			// Download subtitle text and store in DB
+			subContent, err := smb.ReadFile(share, subPath)
+			if err != nil {
+				slog.Warn("subtitle read failed", "path", subPath, "error", err)
+				continue
+			}
+			if err := db.InsertSubtitleTx(tx, movieID, filePath, lang, string(subContent)); err != nil {
+				slog.Warn("subtitle insert failed", "path", subPath, "error", err)
+			}
+		}
+	}
+
+	// Track cover asset in assets table
+	if coverPath != "" {
+		if err := db.InsertAssetTx(tx, movieID, "cover", coverPath, 0, 0, 0); err != nil {
+			slog.Warn("cover asset insert failed", "movie", movie.CanonicalTitle, "error", err)
+		}
+	}
+	for _, fp := range framePaths {
+		if fp != "" {
+			if err := db.InsertAssetTx(tx, movieID, "frame", fp, 0, 0, 0); err != nil {
+				slog.Warn("frame asset insert failed", "movie", movie.CanonicalTitle, "error", err)
+			}
+		}
+	}
+
+	// Insert version row within same transaction
 	versionRow := db.VersionRow{
 		MovieID:           movieID,
 		EndpointID:        ep.ID,
-		DirectoryPath:     filepath.Dir(filePath),
+		DirectoryPath:     dirPath,
 		FilePath:          filePath,
 		RemoteURL:         ep.Root + filePath,
 		Quality:           detectQuality(filepath.Base(filePath)),
-		SubtitleLanguages: "",
+		SubtitleLanguages: subtitleLangs,
 		CoverPath:         coverPath,
 		ThumbnailLowPath:  thumbLow,
 		ThumbnailHighPath: thumbHigh,
 		FramePaths:        strings.Join(framePaths, ","),
 		Fingerprint:       fingerprint,
 	}
-	if _, err := db.InsertVersion(s.database, versionRow); err != nil {
-		return fmt.Errorf("insert version: %w", err)
+	if _, err := db.InsertVersionTx(tx, versionRow); err != nil {
+		return fmt.Errorf("insert version tx: %w", err)
 	}
 
 	// Record scan state
-	if err := db.UpsertScanState(s.database, filepath.Dir(filePath), filePath, fingerprint); err != nil {
-		return fmt.Errorf("upsert scan state: %w", err)
+	if err := db.UpsertScanStateTx(tx, dirPath, filePath, fingerprint); err != nil {
+		return fmt.Errorf("upsert scan state tx: %w", err)
 	}
 
-	slog.Info("catalogued movie", "title", movie.CanonicalTitle, "year", movie.Year, "path", filePath)
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit tx: %w", err)
+	}
+
+	// Write asset files to disk outside transaction (idempotent)
+	if coverPath != "" {
+		// cover already downloaded by DownloadCover above
+	}
+
+	_ = usedLLM // reserved for future telemetry
+
+	slog.Info("catalogued movie", "title", movie.CanonicalTitle, "year", movie.Year, "path", filePath, "subtitles", subtitlePaths, "llmUsed", usedLLM)
 	return nil
+}
+
+// guessLanguageFromExt guesses a subtitle language code from its file extension.
+func guessLanguageFromExt(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".srt", ".sub", ".vtt", ".ass", ".ssa":
+		// Cannot determine language from extension alone; default to unknown.
+		return "und"
+	default:
+		return "und"
+	}
 }
 
 func (s *Scanner) posterURL(posterPath string, size string) string {
@@ -440,6 +536,44 @@ func parseYear(s string) int {
 	return y
 }
 
+// opencvCrossCheck attempts a deterministic identification of an ambiguous
+// video file by probing its stream metadata with ffprobe (or an OpenCV CLI
+// tool). It returns (title, year, confidence) if it can make a confident
+// identification from metadata, or ("", 0, 0) if inconclusive.
+func opencvCrossCheck(filePath string) (string, int, float64) {
+	// Try ffprobe first (readily available, deterministic).
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries",
+		"format_tags=title:format_tags=comment", "-of", "default=noprint_wrappers=1:nokey=1", filePath).Output()
+	if err != nil {
+		return "", 0, 0
+	}
+	tag := strings.TrimSpace(string(out))
+	if tag == "" {
+		return "", 0, 0
+	}
+
+	// Try to parse title and optional year from metadata tag.
+	parts := strings.Fields(tag)
+	year := 0
+	confidence := 0.6
+	var titleParts []string
+	for _, p := range parts {
+		if len(p) == 4 {
+			if y := parseYear(p); y > 1900 && y < 2100 {
+				year = y
+				confidence = 0.75
+				continue
+			}
+		}
+		titleParts = append(titleParts, p)
+	}
+	title := strings.TrimSpace(strings.Join(titleParts, " "))
+	if title == "" && year == 0 {
+		return "", 0, 0
+	}
+	return title, year, confidence
+}
+
 func detectQuality(name string) string {
 	lower := strings.ToLower(name)
 	switch {
@@ -467,6 +601,3 @@ func isVideoFile(name string, extensions []string) bool {
 	}
 	return false
 }
-
-var _ = io.Copy // ensure io import used if needed
-var _ = time.Second

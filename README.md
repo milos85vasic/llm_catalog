@@ -1,124 +1,146 @@
-# Movie Catalog Utility
+# LLM Movie Catalog Utility
 
-Phase 1 of the movie catalogue system. A **Go** utility with a **bash wrapper** that recursively scans SMB (SMV) network shares, detects movies, enriches them via open-source movie databases (TMDB primary, OMDB fallback), generates thumbnails, and persists everything to a **SQLite** database. LLM is used only for ambiguous content, with a configurable provider chain and strictly sequential execution.
+A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans an SMB movie library, detects movies, enriches metadata via TMDB/OMDB, generates git-versioned thumbnails, and persists to SQLite. LLM is used only for ambiguous content via a sequential, fallback-capable provider chain.
 
-## Directory Layout
+## Architecture
 
 ```
 llm_catalog/
-├── .gitignore               # Ignores configs, binaries, logs, DBs
-├── config.yaml              # Git-ignored runtime config (credentials here)
-├── config.yaml.example      # Committed config template (no secrets)
-├── llm.yaml                 # Git-ignored LLM provider chain (API keys here)
-├── llm.yaml.example         # Committed LLM config template (no secrets)
-├── go.mod                   # Go module definition
-├── README.md                # This file
-├── catalog-scan             # Bash wrapper (entry point)
-├── cmd/
-│   └── catalog/
-│       └── main.go          # Go binary entry point
-├── internal/
-│   ├── config/              # Configuration loading (config.yaml + llm.yaml)
-│   ├── db/                  # SQLite schema, migrations, queries
-│   ├── scanner/             # Recursive SMB walker, change detection, workers
-│   ├── metadata/            # TMDB + OMDB API clients, enrichment
-│   ├── llm/                 # LLM provider chain, sequential execution, fallback
-│   ├── assets/              # Thumbnail/covers/frame generation (OpenCV)
-│   └── smb/                 # SMB/SMV client abstraction
-├── assets/                  # Git-versioned: covers, thumbnails, frames
+├── catalog-scan          # Bash wrapper (thin, calls the Go binary)
+├── fcm                   # LLM provider chain dispatcher (git-ignored)
+├── config.yaml           # Runtime config (git-ignored, credentials)
+├── config.yaml.example   # Committed example template
+├── llm.yaml              # LLM provider chain (git-ignored)
+├── llm.yaml.example      # Committed example template
+├── go.mod                # Go module definition
+├── cmd/catalog/main.go   # Go binary entry point
+├── bin/catalog           # Built binary (git-ignored)
+├── assets/               # Covers, thumbnails, frames (git-versioned)
 │   ├── covers/
 │   ├── thumbnails/
 │   └── frames/
-├── data/                    # SQLite DB + scan state (git-ignored)
-├── logs/                    # Log output (git-ignored)
-└── docs/
-    ├── README.md
-    ├── configuration.md     # Config reference + .example usage
-    ├── architecture.md      # System design, concurrency, race-condition safety
-    ├── api-integration.md   # TMDB/OMDB API contracts
-    ├── operations.md        # Scanning, rescanning, recovery, DB reset
-    └── superpowers/specs/
-        └── 2026-01-XX-movie-catalog-design.md  # Approved design doc
+├── data/                 # SQLite database (git-ignored)
+├── logs/                 # Log files (git-ignored)
+├── docs/                 # Full documentation
+│   ├── README.md
+│   ├── configuration.md
+│   ├── architecture.md
+│   ├── api-integration.md
+│   ├── operations.md
+│   └── superpowers/specs/
+│       └── 2026-01-XX-movie-catalog-design.md
+└── internal/
+    ├── config/           # YAML config loading + validation
+    ├── db/               # SQLite schema + CRUD (transactions)
+    ├── scanner/          # SMB walker, fingerprinting, enrichment, asset gen
+    ├── metadata/         # TMDB + OMDB enrichers, rate limiter
+    ├── llm/              # Sequential provider chain with fallback
+    ├── assets/           # Cover/thumbnail/frame generation via ffmpeg
+    └── smb/              # go-smb2 SMB client
 ```
+
+## Constraints & Design Decisions
+
+| Constraint | Implementation |
+|---|---|
+| SMB root `smb://synology4.local/data18/Филмovi` | `config.yaml` endpoints, go-smb2 v1.1.0 client |
+| Credentials `reader` / `WhiteSnake8587` | In `config.yaml`, git-ignored |
+| All Go + bash wrapper | `cmd/catalog/main.go` + `catalog-scan` |
+| SQLite, create-if-missing | `internal/db/schema.go` `Open()` + `Migrate()` |
+| Rescan only new/changed | Fingerprint = path + size + mtime + SHA256 hash |
+| Multiple versions per title | `movie_versions` table, `movies.total_versions` counter |
+| LLM only when deterministic fails | `detectFromFilename` → OpenCV cross-check → LLM fallback |
+| Strictly sequential LLM | `sync.Mutex` in `llm.Client` |
+| Provider chain sorted by quality | `llm.yaml` `quality_score`, descending sort |
+| 3–5 fallback providers | OpenAI(100) → Anthropic(85) → OpenAI(70) → Ollama(50) |
+| OpenCV deterministic cross-check | ffprobe metadata probe before LLM |
+| TMDB primary, OMDB fallback | `internal/metadata` `Enricher` chain |
+| Assets under `assets/`, git-versioned | `internal/assets` Manager, not in `.gitignore` |
+| Configs git-ignored + `.example` templates | `.gitignore` ignores `config.yaml`, `llm.yaml` |
+| Parallel root division | Worker pool + semaphore per division dir |
+| Transaction atomicity | Single SQLite tx for movie+version+subtitles+assets |
+| Cover = original size (4k/8k) | `cover_size: "original"` in config |
 
 ## Quick Start
 
 ### 1. Configure
 
-Copy the example configs and fill in your values:
-
 ```bash
 cp config.yaml.example config.yaml
 cp llm.yaml.example llm.yaml
+# Edit config.yaml with your SMB credentials and TMDB API key
+# Edit llm.yaml with your LLM provider API keys
 ```
 
-`config.yaml` contains your TMDB API key, SMB credentials, and paths. It is **git-ignored** — never commit it.
-
-`llm.yaml` defines your LLM provider chain (sorted by preference, top first). It is also **git-ignored**.
-
-### 2. Build
+### 2. Build and Run
 
 ```bash
-go build -o catalog ./cmd/catalog
-```
+# Build
+go build -o bin/catalog ./cmd/catalog
 
-### 3. Run via bash wrapper
-
-```bash
+# Or use the bash wrapper (auto-builds on first run)
 ./catalog-scan scan
-./catalog-scan rescan       # Only processes new/changed titles
-./catalog-scan reset-db     # Start over with an empty database
-./catalog-scan --help
+
+# Rescan only changed files
+./catalog-scan rescan
+
+# Check status
+./catalog-scan status
+
+# Reset database
+./catalog-scan reset-db
 ```
 
-## Configuration
+### 3. Verify
 
-| File | Purpose | Git status |
-|------|---------|------------|
-| `config.yaml` | Endpoints, DB, assets, scanner, TMDB/OMDB, logging | **Ignored** (contains secrets) |
-| `config.yaml.example` | Template for `config.yaml` | Committed |
-| `llm.yaml` | LLM provider chain (top = best, then fallbacks) | **Ignored** (contains API keys) |
-| `llm.yaml.example` | Template for `llm.yaml` | Committed |
+```bash
+# Query the catalogue
+sqlite3 data/movie_catalog.sqlite "SELECT * FROM movies LIMIT 10;"
 
-See `docs/configuration.md` for full reference.
+# Check version count per movie
+sqlite3 data/movie_catalog.sqlite "SELECT canonical_title, total_versions FROM movies ORDER BY total_versions DESC;"
+```
 
-## LLM Usage Policy
+## LLM Provider Chain
 
-- LLM is invoked **only when deterministic detection fails** (e.g., bare `.avi`/`.mkv` with no metadata).
-- Execution is **strictly sequential** — one LLM request at a time.
-- Providers are tried in order; on quality-score failure the system falls back to the next provider.
-- Concurrency is configurable (`llm.execution.max_concurrent`, default `1`).
+Edit `llm.yaml` to configure providers sorted by quality (highest first):
 
-## Assets
+```yaml
+providers:
+  - name: openai
+    enabled: true
+    quality_score: 100
+    model: gpt-4
+    api_key_env: OPENAI_API_KEY
+  - name: anthropic
+    enabled: true
+    quality_score: 85
+    model: claude-3-haiku
+    api_key_env: ANTHROPIC_API_KEY
+  - name: openai
+    enabled: true
+    quality_score: 70
+    model: gpt-3.5-turbo
+    api_key_env: OPENAI_API_KEY
+  - name: ollama
+    enabled: true
+    quality_score: 50
+    model: llama3
+    base_url: http://localhost:11434
+```
 
-Covers, thumbnails, and video frames are generated and stored under `assets/`. These are **git-versioned** so the catalogue is self-contained.
+LLM is invoked **only** when filename parsing + OpenCV cross-check cannot deterministically identify a movie.
 
-## Database
+## Documentation
 
-SQLite database at `data/movie_catalog.sqlite` (git-ignored). Schema includes:
-
-- `movies` — canonical title, year, total version count
-- `movie_versions` — per-directory instance with path, endpoint, remote URL, quality, subtitle languages
-- `subtitles` — detected subtitle tracks and languages
-- `assets` — generated cover/thumbnail/frame paths per version
-- `scan_state` — per-directory fingerprints for efficient rescan
-
-See `docs/architecture.md` for the full schema.
-
-## Endpoints
-
-One or more endpoints can be configured in `config.yaml`. Each is scanned and merged into a single consistent catalogue. Currently supported protocol: **SMV (SMB)**. FTP, NFS, HTTPS, and WebDAV are planned for future phases.
-
-Each catalogued movie version stores its **remote URL** (endpoint + path) for direct access.
-
-## Rescanning
-
-Rescans are efficient: only new or changed titles are processed. Unchanged files are skipped based on size + mtime + optional hash fingerprinting.
-
-## Phase 1 Status
-
-**In progress.** Once the full scan of the provided SMB endpoint is complete, deterministic, and validated against machine-produced evidence, Phase 2 (client applications) begins.
+| Doc | Description |
+|---|---|
+| [docs/configuration.md](docs/configuration.md) | Full config reference |
+| [docs/architecture.md](docs/architecture.md) | System architecture |
+| [docs/api-integration.md](docs/api-integration.md) | TMDB/OMDB API integration |
+| [docs/operations.md](docs/operations.md) | Operational procedures |
+| [docs/superpowers/specs/2026-01-XX-movie-catalog-design.md](docs/superpowers/specs/2026-01-XX-movie-catalog-design.md) | Approved design spec |
 
 ## License
 
-Private / internal use.
+Private — internal use only.

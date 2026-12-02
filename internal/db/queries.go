@@ -42,25 +42,17 @@ type VersionRow struct {
 	UpdatedAt         string
 }
 
-// UpsertMovie inserts or updates a canonical movie and returns its ID.
-func UpsertMovie(database *sql.DB, m MovieRow) (int64, error) {
-	tx, err := database.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
+// UpsertMovieTx inserts or updates a canonical movie within an existing transaction.
+func UpsertMovieTx(tx *sql.Tx, m MovieRow) (int64, error) {
 	ts := now()
 
-	// Try to find existing movie by canonical title + year
 	var existingID int64
-	err = tx.QueryRow(
+	err := tx.QueryRow(
 		`SELECT id FROM movies WHERE canonical_title = ? AND COALESCE(year, 0) = COALESCE(?, 0) LIMIT 1`,
 		m.CanonicalTitle, m.Year,
 	).Scan(&existingID)
 
 	if err == sql.ErrNoRows {
-		// Insert new
 		res, err := tx.Exec(
 			`INSERT INTO movies (canonical_title, year, tmdb_id, imdb_id, plot, language, actors, score_imdb, score_rotten_tomatoes, total_versions, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -74,9 +66,6 @@ func UpsertMovie(database *sql.DB, m MovieRow) (int64, error) {
 		if err != nil {
 			return 0, fmt.Errorf("last insert id: %w", err)
 		}
-		if err := tx.Commit(); err != nil {
-			return 0, fmt.Errorf("commit: %w", err)
-		}
 		slog.Debug("inserted movie", "title", m.CanonicalTitle, "id", id)
 		return id, nil
 	}
@@ -84,7 +73,6 @@ func UpsertMovie(database *sql.DB, m MovieRow) (int64, error) {
 		return 0, fmt.Errorf("query existing movie: %w", err)
 	}
 
-	// Update existing
 	if _, err := tx.Exec(
 		`UPDATE movies SET year=COALESCE(?, year), tmdb_id=COALESCE(?, tmdb_id), imdb_id=COALESCE(?, imdb_id),
 			plot=COALESCE(?, plot), language=COALESCE(?, language), actors=COALESCE(?, actors),
@@ -96,12 +84,68 @@ func UpsertMovie(database *sql.DB, m MovieRow) (int64, error) {
 	); err != nil {
 		return 0, fmt.Errorf("update movie: %w", err)
 	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit: %w", err)
-	}
 	slog.Debug("updated movie", "title", m.CanonicalTitle, "id", existingID)
 	return existingID, nil
+}
+
+// InsertVersionTx inserts a movie version row within an existing transaction.
+func InsertVersionTx(tx *sql.Tx, v VersionRow) (int64, error) {
+	ts := now()
+	res, err := tx.Exec(
+		`INSERT INTO movie_versions (movie_id, endpoint_id, directory_path, file_path, remote_url, quality,
+			subtitle_languages, cover_path, thumbnail_low_path, thumbnail_high_path, frame_paths, fingerprint, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		v.MovieID, v.EndpointID, v.DirectoryPath, v.FilePath, v.RemoteURL, v.Quality,
+		v.SubtitleLanguages, v.CoverPath, v.ThumbnailLowPath, v.ThumbnailHighPath, v.FramePaths,
+		v.Fingerprint, ts, ts,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("insert version: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("last insert id: %w", err)
+	}
+	return id, nil
+}
+
+// InsertSubtitleTx inserts a subtitle row within an existing transaction.
+func InsertSubtitleTx(tx *sql.Tx, versionID int64, language, path, format string) error {
+	_, err := tx.Exec(
+		`INSERT INTO subtitles (version_id, language, path, format) VALUES (?, ?, ?, ?)`,
+		versionID, language, path, format,
+	)
+	if err != nil {
+		return fmt.Errorf("insert subtitle: %w", err)
+	}
+	return nil
+}
+
+// InsertAssetTx inserts an asset row within an existing transaction.
+func InsertAssetTx(tx *sql.Tx, versionID int64, typ, filePath string, width, height, fileSize int) error {
+	_, err := tx.Exec(
+		`INSERT INTO assets (version_id, type, path, width, height, file_size) VALUES (?, ?, ?, ?, ?, ?)`,
+		versionID, typ, filePath, width, height, fileSize,
+	)
+	if err != nil {
+		return fmt.Errorf("insert asset: %w", err)
+	}
+	return nil
+}
+
+// UpsertScanStateTx records a file fingerprint within an existing transaction.
+func UpsertScanStateTx(tx *sql.Tx, directoryPath, filePath, fingerprint string) error {
+	ts := now()
+	_, err := tx.Exec(
+		`INSERT INTO scan_state (directory_path, file_path, fingerprint, scanned_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(directory_path, file_path) DO UPDATE SET fingerprint=excluded.fingerprint, scanned_at=excluded.scanned_at`,
+		directoryPath, filePath, fingerprint, ts,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert scan state: %w", err)
+	}
+	return nil
 }
 
 // InsertVersion inserts a movie version row.
