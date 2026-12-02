@@ -15,44 +15,44 @@ import (
 
 // WatchmodeClient implements the Watchmode API client for streaming availability.
 type WatchmodeClient struct {
-	apiKeys      []string
-	keyIndex     int
-	keyMu        sync.Mutex
-	client       *http.Client
-	baseURL      string
-	rateLimiter  *rateLimiter
+	apiKeys     []string
+	keyIndex    int
+	keyMu       sync.Mutex
+	client      *http.Client
+	baseURL     string
+	rateLimiter *rateLimiter
 }
 
 // WatchmodeResponse represents the Watchmode API title response.
 type WatchmodeResponse struct {
-	ID             int                    `json:"id"`
-	Title          string                 `json:"title"`
-	OriginalTitle  string                 `json:"original_title"`
-	Year           int                    `json:"year"`
-	IMDbID         string                 `json:"imdb_id"`
-	TMDbID         int                    `json:"tmdb_id"`
-	Type           string                 `json:"type"`
-	Runtime        int                    `json:"runtime"`
-	Rating         string                 `json:"rating"`
-	PosterURL      string                 `json:"poster_url"`
-	BackdropURL    string                 `json:"backdrop_url"`
-	Overview       string                 `json:"overview"`
-	Genres         []string               `json:"genres"`
-	Countries      []string               `json:"countries"`
-	ReleaseDate    string                 `json:"release_date"`
-	ExternalIDs    map[string]string      `json:"external_ids"`
-	Sources        []WatchmodeSource      `json:"sources"`
-	Trailers       []WatchmodeTrailer     `json:"trailers"`
+	ID            int                `json:"id"`
+	Title         string             `json:"title"`
+	OriginalTitle string             `json:"original_title"`
+	Year          int                `json:"year"`
+	IMDbID        string             `json:"imdb_id"`
+	TMDbID        int                `json:"tmdb_id"`
+	Type          string             `json:"type"`
+	Runtime       int                `json:"runtime"`
+	Rating        string             `json:"rating"`
+	PosterURL     string             `json:"poster_url"`
+	BackdropURL   string             `json:"backdrop_url"`
+	Overview      string             `json:"overview"`
+	Genres        []string           `json:"genres"`
+	Countries     []string           `json:"countries"`
+	ReleaseDate   string             `json:"release_date"`
+	ExternalIDs   map[string]string  `json:"external_ids"`
+	Sources       []WatchmodeSource  `json:"sources"`
+	Trailers      []WatchmodeTrailer `json:"trailers"`
 }
 
 type WatchmodeSource struct {
-	SourceName   string `json:"source_name"`
-	SourceID     int    `json:"source_id"`
-	Type         string `json:"type"`
-	Link         string `json:"link"`
-	Price        string `json:"price"`
-	Quality      string `json:"quality"`
-	DisplayName  string `json:"display_name"`
+	SourceName  string `json:"source_name"`
+	SourceID    int    `json:"source_id"`
+	Type        string `json:"type"`
+	Link        string `json:"link"`
+	Price       string `json:"price"`
+	Quality     string `json:"quality"`
+	DisplayName string `json:"display_name"`
 }
 
 type WatchmodeTrailer struct {
@@ -69,9 +69,9 @@ func NewWatchmodeClient(cfg config.Watchmode) *WatchmodeClient {
 	}
 
 	return &WatchmodeClient{
-		apiKeys:    apiKeys,
-		client:     &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
-		baseURL:    cfg.BaseURL,
+		apiKeys:     apiKeys,
+		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		baseURL:     cfg.BaseURL,
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
 }

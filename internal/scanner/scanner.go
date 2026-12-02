@@ -340,19 +340,28 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 			slog.Warn("scan state lookup failed", "path", filePath, "error", err)
 		}
 		if stored == fingerprint {
-			slog.Debug("file unchanged, skipping", "path", filePath)
-			return nil
+			// Check if processing is complete — if not, re-process even if fingerprint unchanged
+			processingStatus, err := db.GetProcessingStatus(s.database, filePath)
+			if err == nil && processingStatus == "complete" {
+				slog.Debug("file unchanged and processing complete, skipping", "path", filePath)
+				return nil
+			}
+			slog.Debug("file unchanged but processing incomplete, re-processing", "path", filePath, "status", processingStatus)
 		}
 	}
 
-	// Dedupe: skip if this fingerprint already exists for another version
+	// Dedupe: skip if this fingerprint already exists for another version AND processing is complete
 	count, err := db.CountByFingerprint(s.database, fingerprint)
 	if err != nil {
 		return fmt.Errorf("count fingerprint: %w", err)
 	}
 	if count > 0 {
-		slog.Debug("fingerprint already catalogued, skipping", "path", filePath)
-		return nil
+		processingStatus, err := db.GetProcessingStatusByFingerprint(s.database, fingerprint)
+		if err == nil && processingStatus == "complete" {
+			slog.Debug("fingerprint already catalogued with complete processing, skipping", "path", filePath)
+			return nil
+		}
+		slog.Debug("fingerprint exists but processing incomplete, re-processing", "path", filePath, "status", processingStatus)
 	}
 
 	// Deterministic detection: parse title from filename

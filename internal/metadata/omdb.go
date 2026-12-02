@@ -16,11 +16,11 @@ import (
 
 // OMDBClient implements the OMDb API client with multiple API key rotation/fallback.
 type OMDBClient struct {
-	apiKeys   []string
-	keyIndex  int
-	keyMu     sync.Mutex // guards keyIndex rotation
-	client    *http.Client
-	baseURL   string
+	apiKeys     []string
+	keyIndex    int
+	keyMu       sync.Mutex // guards keyIndex rotation
+	client      *http.Client
+	baseURL     string
 	rateLimiter *rateLimiter
 }
 
@@ -70,8 +70,8 @@ func NewOMDBClient(cfg config.OMDB) *OMDBClient {
 	}
 
 	return &OMDBClient{
-		apiKeys:    apiKeys,
-		client:     &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		apiKeys:     apiKeys,
+		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
 }

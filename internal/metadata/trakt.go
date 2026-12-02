@@ -14,29 +14,29 @@ import (
 
 // TraktClient implements the Trakt.tv API client for movie metadata and streaming.
 type TraktClient struct {
-	apiKeys   []string
-	keyIndex  int
-	keyMu     sync.Mutex
-	client    *http.Client
-	baseURL   string
+	apiKeys     []string
+	keyIndex    int
+	keyMu       sync.Mutex
+	client      *http.Client
+	baseURL     string
 	rateLimiter *rateLimiter
 }
 
 // TraktMovie represents a movie from Trakt API.
 type TraktMovie struct {
-	Title         string   `json:"title"`
-	Year          int      `json:"year"`
-	IDs           TraktIDs `json:"ids"`
-	Overview      string   `json:"overview"`
-	Tagline       string   `json:"tagline"`
-	Runtime       int      `json:"runtime"`
-	Released      string   `json:"released"`
-	Language      string   `json:"language"`
-	Genres        []string `json:"genres"`
-	Trailer       string   `json:"trailer"`
-	Homepage      string   `json:"homepage"`
-	Rating        float64  `json:"rating"`
-	Votes         int      `json:"votes"`
+	Title           string   `json:"title"`
+	Year            int      `json:"year"`
+	IDs             TraktIDs `json:"ids"`
+	Overview        string   `json:"overview"`
+	Tagline         string   `json:"tagline"`
+	Runtime         int      `json:"runtime"`
+	Released        string   `json:"released"`
+	Language        string   `json:"language"`
+	Genres          []string `json:"genres"`
+	Trailer         string   `json:"trailer"`
+	Homepage        string   `json:"homepage"`
+	Rating          float64  `json:"rating"`
+	Votes           int      `json:"votes"`
 	CommunityRating struct {
 		Rating  float64 `json:"rating"`
 		Votes   int     `json:"votes"`
@@ -45,11 +45,11 @@ type TraktMovie struct {
 }
 
 type TraktIDs struct {
-	Trakt  int    `json:"trakt"`
-	Slug   string `json:"slug"`
-	IMDB   string `json:"imdb"`
-	TMDB   int    `json:"tmdb"`
-	TVDB   int    `json:"tvdb"`
+	Trakt int    `json:"trakt"`
+	Slug  string `json:"slug"`
+	IMDB  string `json:"imdb"`
+	TMDB  int    `json:"tmdb"`
+	TVDB  int    `json:"tvdb"`
 }
 
 // TraktRating represents ratings from Trakt.
@@ -67,9 +67,9 @@ func NewTraktClient(cfg config.Trakt) *TraktClient {
 	}
 
 	return &TraktClient{
-		apiKeys:    apiKeys,
-		client:     &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
-		baseURL:    cfg.BaseURL,
+		apiKeys:     apiKeys,
+		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		baseURL:     cfg.BaseURL,
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
 }

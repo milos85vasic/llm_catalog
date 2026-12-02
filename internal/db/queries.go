@@ -10,36 +10,88 @@ import (
 type MovieRow struct {
 	ID                  int64
 	CanonicalTitle      string
+	OriginalTitle       string
+	AlternativeTitles   string
 	Year                int
 	TMDBID              int
 	IMDBID              string
+	TVDBID              int
 	Plot                string
+	Tagline             string
 	Language            string
+	OriginCountry       string
+	Genres              string
+	Keywords            string
+	Cast                string
+	Crew                string
 	Actors              string
 	ScoreIMDB           float64
 	ScoreRottenTomatoes int
-	TotalVersions       int
-	CreatedAt           string
-	UpdatedAt           string
+	ScoreMetacritic     int
+	ScoreTMDb             float64
+	Runtime               int
+	Certification         string
+	ReleaseDates          string
+	WatchProviders        string
+	PosterPath            string
+	BackdropPath          string
+	LogoPath              string
+	ClearartPath          string
+	DiscartPath           string
+	LocalPosterPath       string
+	LocalBackdropPath     string
+	LocalLogoPath         string
+	LocalClearartPath     string
+	LocalDiscartPath      string
+	EnrichmentStatus      string
+	EnrichmentVersion     int
+	LastEnrichedAt        string
+	EnrichmentSources     string
+	SubtitleLanguages     string
+	Quality               string
+	TotalVersions         int
+	CreatedAt             string
+	UpdatedAt             string
 }
 
 // VersionRow represents one instance of a movie in a directory.
 type VersionRow struct {
-	ID                int64
-	MovieID           int64
-	EndpointID        string
-	DirectoryPath     string
-	FilePath          string
-	RemoteURL         string
-	Quality           string
-	SubtitleLanguages string
-	CoverPath         string
-	ThumbnailLowPath  string
-	ThumbnailHighPath string
-	FramePaths        string
-	Fingerprint       string
-	CreatedAt         string
-	UpdatedAt         string
+	ID                 int64
+	MovieID            int64
+	EndpointID         string
+	DirectoryPath      string
+	FilePath           string
+	RemoteURL          string
+	Quality            string
+	QualityLabel       string
+	QualityScore       int
+	SubtitleLanguages  string
+	CoverPath          string
+	ThumbnailLowPath   string
+	ThumbnailHighPath  string
+	FramePaths         string
+	Fingerprint        string
+	VideoCodec         string
+	VideoProfile       string
+	VideoBitrate       int64
+	VideoFramerate     float64
+	VideoResolution    string
+	VideoHDR           string
+	VideoColorspace    string
+	VideoChroma        string
+	AudioTracks        string
+	SubtitleTracks     string
+	Chapters           string
+	ContainerFormat    string
+	OverallBitrate     int64
+	DurationSeconds    float64
+	AnalysisVersion    int
+	AnalyzedAt         string
+	ProcessingStatus   string
+	ProcessingStartedAt string
+	ProcessingCompletedAt string
+	CreatedAt          string
+	UpdatedAt          string
 }
 
 // SubtitleRow represents a subtitle file matched to one or more versions.
@@ -67,10 +119,22 @@ func UpsertMovieTx(tx *sql.Tx, m MovieRow) (int64, error) {
 
 	if err == sql.ErrNoRows {
 		res, err := tx.Exec(
-			`INSERT INTO movies (canonical_title, year, tmdb_id, imdb_id, plot, language, actors, score_imdb, score_rotten_tomatoes, total_versions, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			m.CanonicalTitle, m.Year, m.TMDBID, m.IMDBID, m.Plot, m.Language, m.Actors,
-			m.ScoreIMDB, m.ScoreRottenTomatoes, 1, ts, ts,
+			`INSERT INTO movies (canonical_title, original_title, alternative_titles, year, tmdb_id, imdb_id, tvdb_id,
+			 plot, tagline, language, origin_country, genres, keywords, cast, crew, actors, score_imdb,
+			 score_rotten_tomatoes, score_metacritic, score_tmdb, runtime, certification, release_dates,
+			 watch_providers, poster_path, backdrop_path, logo_path, clearart_path, discart_path,
+			 local_poster_path, local_backdrop_path, local_logo_path, local_clearart_path, local_discart_path,
+			 enrichment_status, enrichment_version, last_enriched_at, enrichment_sources, subtitle_languages,
+			 quality, total_versions, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+			 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			m.CanonicalTitle, m.OriginalTitle, m.AlternativeTitles, m.Year, m.TMDBID, m.IMDBID, m.TVDBID,
+			m.Plot, m.Tagline, m.Language, m.OriginCountry, m.Genres, m.Keywords, m.Cast, m.Crew, m.Actors,
+			m.ScoreIMDB, m.ScoreRottenTomatoes, m.ScoreMetacritic, m.ScoreTMDb, m.Runtime, m.Certification,
+			m.ReleaseDates, m.WatchProviders, m.PosterPath, m.BackdropPath, m.LogoPath, m.ClearartPath,
+			m.DiscartPath, m.LocalPosterPath, m.LocalBackdropPath, m.LocalLogoPath, m.LocalClearartPath,
+			m.LocalDiscartPath, m.EnrichmentStatus, m.EnrichmentVersion, m.LastEnrichedAt,
+			m.EnrichmentSources, m.SubtitleLanguages, m.Quality, m.TotalVersions, ts, ts,
 		)
 		if err != nil {
 			return 0, fmt.Errorf("insert movie: %w", err)
@@ -106,11 +170,18 @@ func InsertVersionTx(tx *sql.Tx, v VersionRow) (int64, error) {
 	ts := now()
 	res, err := tx.Exec(
 		`INSERT INTO movie_versions (movie_id, endpoint_id, directory_path, file_path, remote_url, quality,
-			subtitle_languages, cover_path, thumbnail_low_path, thumbnail_high_path, frame_paths, fingerprint, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			quality_label, quality_score, subtitle_languages, cover_path, thumbnail_low_path,
+			thumbnail_high_path, frame_paths, video_codec, video_profile, video_bitrate,
+			video_framerate, video_resolution, video_hdr, video_colorspace, video_chroma,
+			audio_tracks, subtitle_tracks, chapters, container_format, overall_bitrate,
+			duration_seconds, fingerprint, processing_status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.MovieID, v.EndpointID, v.DirectoryPath, v.FilePath, v.RemoteURL, v.Quality,
-		v.SubtitleLanguages, v.CoverPath, v.ThumbnailLowPath, v.ThumbnailHighPath, v.FramePaths,
-		v.Fingerprint, ts, ts,
+		v.QualityLabel, v.QualityScore, v.SubtitleLanguages, v.CoverPath, v.ThumbnailLowPath,
+		v.ThumbnailHighPath, v.FramePaths, v.VideoCodec, v.VideoProfile, v.VideoBitrate,
+		v.VideoFramerate, v.VideoResolution, v.VideoHDR, v.VideoColorspace, v.VideoChroma,
+		v.AudioTracks, v.SubtitleTracks, v.Chapters, v.ContainerFormat, v.OverallBitrate,
+		v.DurationSeconds, v.Fingerprint, v.ProcessingStatus, ts, ts,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("insert version: %w", err)
@@ -246,16 +317,23 @@ func UpsertScanStateTx(tx *sql.Tx, directoryPath, filePath, fingerprint string) 
 	return nil
 }
 
-// InsertVersion inserts a movie version row.
+// InsertVersion inserts a movie version row (non-transactional).
 func InsertVersion(database *sql.DB, v VersionRow) (int64, error) {
 	ts := now()
 	res, err := database.Exec(
 		`INSERT INTO movie_versions (movie_id, endpoint_id, directory_path, file_path, remote_url, quality,
-			subtitle_languages, cover_path, thumbnail_low_path, thumbnail_high_path, frame_paths, fingerprint, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			quality_label, quality_score, subtitle_languages, cover_path, thumbnail_low_path,
+			thumbnail_high_path, frame_paths, video_codec, video_profile, video_bitrate,
+			video_framerate, video_resolution, video_hdr, video_colorspace, video_chroma,
+			audio_tracks, subtitle_tracks, chapters, container_format, overall_bitrate,
+			duration_seconds, fingerprint, processing_status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.MovieID, v.EndpointID, v.DirectoryPath, v.FilePath, v.RemoteURL, v.Quality,
-		v.SubtitleLanguages, v.CoverPath, v.ThumbnailLowPath, v.ThumbnailHighPath, v.FramePaths,
-		v.Fingerprint, ts, ts,
+		v.QualityLabel, v.QualityScore, v.SubtitleLanguages, v.CoverPath, v.ThumbnailLowPath,
+		v.ThumbnailHighPath, v.FramePaths, v.VideoCodec, v.VideoProfile, v.VideoBitrate,
+		v.VideoFramerate, v.VideoResolution, v.VideoHDR, v.VideoColorspace, v.VideoChroma,
+		v.AudioTracks, v.SubtitleTracks, v.Chapters, v.ContainerFormat, v.OverallBitrate,
+		v.DurationSeconds, v.Fingerprint, v.ProcessingStatus, ts, ts,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("insert version: %w", err)
@@ -334,4 +412,73 @@ func CountByFingerprint(database *sql.DB, fingerprint string) (int, error) {
 		return 0, fmt.Errorf("count fingerprint: %w", err)
 	}
 	return count, nil
+}
+
+// GetProcessingStatus returns the processing_status for a file path, or empty string if not found.
+func GetProcessingStatus(database *sql.DB, filePath string) (string, error) {
+	var status string
+	err := database.QueryRow(
+		`SELECT processing_status FROM movie_versions WHERE file_path = ? ORDER BY id DESC LIMIT 1`,
+		filePath,
+	).Scan(&status)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("query processing status: %w", err)
+	}
+	return status, nil
+}
+
+// GetProcessingStatusByFingerprint returns the processing_status for a fingerprint, or empty string if not found.
+func GetProcessingStatusByFingerprint(database *sql.DB, fingerprint string) (string, error) {
+	var status string
+	err := database.QueryRow(
+		`SELECT processing_status FROM movie_versions WHERE fingerprint = ? ORDER BY id DESC LIMIT 1`,
+		fingerprint,
+	).Scan(&status)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("query processing status by fingerprint: %w", err)
+	}
+	return status, nil
+}
+
+// UpdateProcessingStatus updates the processing_status for a version.
+func UpdateProcessingStatus(database *sql.DB, versionID int64, status string) error {
+	_, err := database.Exec(
+		`UPDATE movie_versions SET processing_status = ? WHERE id = ?`,
+		status, versionID,
+	)
+	if err != nil {
+		return fmt.Errorf("update processing status: %w", err)
+	}
+	return nil
+}
+
+// CountVersionsByMovie returns version count for a movie.
+func CountVersionsByMovie(database *sql.DB, movieID int64) (int, error) {
+	var count int
+	err := database.QueryRow(
+		`SELECT COUNT(*) FROM movie_versions WHERE movie_id = ?`,
+		movieID,
+	).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count versions by movie: %w", err)
+	}
+	return count, nil
+}
+
+// IncrementTotalVersions increments total_versions on a movie.
+func IncrementTotalVersions(database *sql.DB, movieID int64) error {
+	_, err := database.Exec(
+		`UPDATE movies SET total_versions = total_versions + 1 WHERE id = ?`,
+		movieID,
+	)
+	if err != nil {
+		return fmt.Errorf("increment total_versions: %w", err)
+	}
+	return nil
 }

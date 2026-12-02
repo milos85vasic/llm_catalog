@@ -13,47 +13,47 @@ import (
 
 // SimklClient implements the Simkl API client for movie metadata.
 type SimklClient struct {
-	clientID   string
+	clientID     string
 	clientSecret string
-	client    *http.Client
-	baseURL   string
-	rateLimiter *rateLimiter
+	client       *http.Client
+	baseURL      string
+	rateLimiter  *rateLimiter
 }
 
 // SimklMovie represents a movie from Simkl API.
 type SimklMovie struct {
-	Title         string   `json:"title"`
-	Year          int      `json:"year"`
-	Overview      string   `json:"overview"`
-	Tagline       string   `json:"tagline"`
-	Runtime       int      `json:"runtime"`
-	Released      string   `json:"released"`
-	Language      string   `json:"language"`
-	Genres        []string `json:"genres"`
-	Trailer       string   `json:"trailer"`
-	Homepage      string   `json:"homepage"`
-	Rating        float64  `json:"rating"`
-	Votes         int      `json:"votes"`
-	IDs           SimklIDs `json:"ids"`
+	Title    string   `json:"title"`
+	Year     int      `json:"year"`
+	Overview string   `json:"overview"`
+	Tagline  string   `json:"tagline"`
+	Runtime  int      `json:"runtime"`
+	Released string   `json:"released"`
+	Language string   `json:"language"`
+	Genres   []string `json:"genres"`
+	Trailer  string   `json:"trailer"`
+	Homepage string   `json:"homepage"`
+	Rating   float64  `json:"rating"`
+	Votes    int      `json:"votes"`
+	IDs      SimklIDs `json:"ids"`
 }
 
 type SimklIDs struct {
-	Simkl  int    `json:"simkl"`
-	IMDB   string `json:"imdb"`
-	TMDB   int    `json:"tmdb"`
-	TVDB   int    `json:"tvdb"`
-	Trakt  int    `json:"trakt"`
-	Slug   string `json:"slug"`
+	Simkl int    `json:"simkl"`
+	IMDB  string `json:"imdb"`
+	TMDB  int    `json:"tmdb"`
+	TVDB  int    `json:"tvdb"`
+	Trakt int    `json:"trakt"`
+	Slug  string `json:"slug"`
 }
 
 // NewSimklClient creates a new Simkl client.
 func NewSimklClient(cfg config.Simkl) *SimklClient {
 	return &SimklClient{
-		clientID:    cfg.ClientID,
+		clientID:     cfg.ClientID,
 		clientSecret: cfg.ClientSecret,
-		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
-		baseURL:     cfg.BaseURL,
-		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
+		client:       &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		baseURL:      cfg.BaseURL,
+		rateLimiter:  newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
 }
 

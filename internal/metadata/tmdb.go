@@ -158,22 +158,22 @@ type TMDBCast struct {
 }
 
 type TMDBTrew struct {
-	Adult            bool   `json:"adult"`
-	Gender           int    `json:"gender"`
-	ID               int    `json:"id"`
-	KnownForDepartment string `json:"known_for_department"`
-	Name             string `json:"name"`
-	OriginalName     string `json:"original_name"`
-	Popularity       float64 `json:"popularity"`
-	ProfilePath      string `json:"profile_path"`
-	CreditID         string `json:"credit_id"`
-	Department       string `json:"department"`
-	Job              string `json:"job"`
+	Adult              bool    `json:"adult"`
+	Gender             int     `json:"gender"`
+	ID                 int     `json:"id"`
+	KnownForDepartment string  `json:"known_for_department"`
+	Name               string  `json:"name"`
+	OriginalName       string  `json:"original_name"`
+	Popularity         float64 `json:"popularity"`
+	ProfilePath        string  `json:"profile_path"`
+	CreditID           string  `json:"credit_id"`
+	Department         string  `json:"department"`
+	Job                string  `json:"job"`
 }
 
 type TMDBAlternativeTitlesResponse struct {
-	ID      int                     `json:"id"`
-	Titles  []TMDBAlternativeTitle  `json:"titles"`
+	ID     int                    `json:"id"`
+	Titles []TMDBAlternativeTitle `json:"titles"`
 }
 
 type TMDBAlternativeTitle struct {
@@ -184,10 +184,10 @@ type TMDBAlternativeTitle struct {
 
 // TMDBImagesResponse represents the images response.
 type TMDBImagesResponse struct {
-	ID      int             `json:"id"`
-	Backdrops []TMDBImage  `json:"backdrops"`
-	Logos   []TMDBImage    `json:"logos"`
-	Posters []TMDBImage    `json:"posters"`
+	ID        int         `json:"id"`
+	Backdrops []TMDBImage `json:"backdrops"`
+	Logos     []TMDBImage `json:"logos"`
+	Posters   []TMDBImage `json:"posters"`
 }
 
 type TMDBImage struct {

@@ -189,9 +189,9 @@ func NewOMDB(cfg config.OMDB) *OMDBClient {
 	}
 
 	return &OMDBClient{
-		apiKeys:   apiKeys,
-		baseURL:   cfg.BaseURL,
-		client:    &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		apiKeys:     apiKeys,
+		baseURL:     cfg.BaseURL,
+		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
 }

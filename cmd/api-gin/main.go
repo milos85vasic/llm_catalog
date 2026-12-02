@@ -10,9 +10,9 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
+	"llm-catalog/internal/api/v1"
 	"llm-catalog/internal/config"
 	"llm-catalog/internal/db"
-	"llm-catalog/internal/api/v1"
 )
 
 func main() {

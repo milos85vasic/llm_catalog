@@ -80,11 +80,11 @@ type TMDB struct {
 
 // OMDB config.
 type OMDB struct {
-	APIKeys   []string `yaml:"api_keys"`
-	APIKey    string   `yaml:"api_key"`  // deprecated, use api_keys
-	BaseURL   string   `yaml:"base_url"`
-	TimeoutSeconds     int    `yaml:"timeout_seconds"`
-	RateLimitPerSecond int    `yaml:"rate_limit_per_second"`
+	APIKeys            []string `yaml:"api_keys"`
+	APIKey             string   `yaml:"api_key"` // deprecated, use api_keys
+	BaseURL            string   `yaml:"base_url"`
+	TimeoutSeconds     int      `yaml:"timeout_seconds"`
+	RateLimitPerSecond int      `yaml:"rate_limit_per_second"`
 }
 
 // LLM config references the provider chain file.

@@ -23,38 +23,38 @@ type MovieListItem struct {
 	BackdropPath        string  `json:"backdrop_path"`
 	ScoreIMDB           float64 `json:"score_imdb"`
 	ScoreRottenTomatoes int     `json:"score_rotten_tomatoes"`
-	ScoreMetacritic   int     `json:"score_metacritic"`
+	ScoreMetacritic     int     `json:"score_metacritic"`
 	EnrichmentStatus    string  `json:"enrichment_status"`
 }
 
 // VersionInfo represents a version in responses.
 type VersionInfo struct {
-	ID                 int64   `json:"id"`
-	MovieID            int64   `json:"movie_id"`
-	EndpointID         string  `json:"endpoint_id"`
-	DirectoryPath      string  `json:"directory_path"`
-	FilePath           string  `json:"file_path"`
-	RemoteURL          string  `json:"remote_url"`
-	Quality            string  `json:"quality"`
-	QualityLabel       string  `json:"quality_label"`
-	QualityScore       int     `json:"quality_score"`
-	SubtitleLanguages  string  `json:"subtitle_languages"`
-	CoverPath          string  `json:"cover_path"`
-	ThumbnailLowPath   string  `json:"thumbnail_low_path"`
-	ThumbnailHighPath  string  `json:"thumbnail_high_path"`
-	FramePaths         string  `json:"frame_paths"`
-	VideoCodec         string  `json:"video_codec"`
-	VideoProfile       string  `json:"video_profile"`
-	VideoBitrate       int64   `json:"video_bitrate"`
-	VideoFramerate     float64 `json:"video_framerate"`
-	VideoResolution    string  `json:"video_resolution"`
-	VideoHDR           string  `json:"video_hdr"`
-	ContainerFormat    string  `json:"container_format"`
-	OverallBitrate     int64   `json:"overall_bitrate"`
-	DurationSeconds    float64 `json:"duration_seconds"`
-	Fingerprint        string  `json:"fingerprint"`
-	ProcessingStatus   string  `json:"processing_status"`
-	AnalyzedAt         string  `json:"analyzed_at"`
+	ID                int64   `json:"id"`
+	MovieID           int64   `json:"movie_id"`
+	EndpointID        string  `json:"endpoint_id"`
+	DirectoryPath     string  `json:"directory_path"`
+	FilePath          string  `json:"file_path"`
+	RemoteURL         string  `json:"remote_url"`
+	Quality           string  `json:"quality"`
+	QualityLabel      string  `json:"quality_label"`
+	QualityScore      int     `json:"quality_score"`
+	SubtitleLanguages string  `json:"subtitle_languages"`
+	CoverPath         string  `json:"cover_path"`
+	ThumbnailLowPath  string  `json:"thumbnail_low_path"`
+	ThumbnailHighPath string  `json:"thumbnail_high_path"`
+	FramePaths        string  `json:"frame_paths"`
+	VideoCodec        string  `json:"video_codec"`
+	VideoProfile      string  `json:"video_profile"`
+	VideoBitrate      int64   `json:"video_bitrate"`
+	VideoFramerate    float64 `json:"video_framerate"`
+	VideoResolution   string  `json:"video_resolution"`
+	VideoHDR          string  `json:"video_hdr"`
+	ContainerFormat   string  `json:"container_format"`
+	OverallBitrate    int64   `json:"overall_bitrate"`
+	DurationSeconds   float64 `json:"duration_seconds"`
+	Fingerprint       string  `json:"fingerprint"`
+	ProcessingStatus  string  `json:"processing_status"`
+	AnalyzedAt        string  `json:"analyzed_at"`
 }
 
 // StreamInfo represents a stream in responses.
@@ -103,52 +103,52 @@ type CrewMember struct {
 
 // MovieDetail represents a full movie with versions.
 type MovieDetail struct {
-	ID                   int64   `json:"id"`
-	CanonicalTitle       string   `json:"canonical_title"`
-	OriginalTitle        string   `json:"original_title"`
-	Year                 int      `json:"year"`
-	TMDBID               int      `json:"tmdb_id"`
-	IMDBID               string   `json:"imdb_id"`
-	Plot                 string   `json:"plot"`
-	Tagline              string   `json:"tagline"`
-	Language             string   `json:"language"`
-	OriginCountry        []string `json:"origin_country"`
-	Genres               []string `json:"genres"`
-	Keywords             []string `json:"keywords"`
-	Cast                 []CastMember   `json:"cast"`
-	Crew                 []CrewMember   `json:"crew"`
-	Actors               string   `json:"actors"`
-	ScoreIMDB            float64  `json:"score_imdb"`
-	ScoreRottenTomatoes  int      `json:"score_rotten_tomatoes"`
-	ScoreMetacritic    int      `json:"score_metacritic"`
-	ScoreTMDb            float64  `json:"score_tmdb"`
-	Runtime              int      `json:"runtime"`
-	Certification        string   `json:"certification"`
-	PosterPath           string   `json:"poster_path"`
-	BackdropPath         string   `json:"backdrop_path"`
-	LogoPath             string   `json:"logo_path"`
-	ClearartPath         string   `json:"clearart_path"`
-	DiscartPath          string   `json:"discart_path"`
-	ReleaseDate          string   `json:"release_date"`
-	TotalVersions        int      `json:"total_versions"`
-	EnrichmentStatus     string   `json:"enrichment_status"`
-	EnrichmentVersion    int      `json:"enrichment_version"`
-	LastEnrichedAt       string   `json:"last_enriched_at"`
-	EnrichmentSources    []string `json:"enrichment_sources"`
-	Versions             []VersionInfo `json:"versions"`
+	ID                  int64         `json:"id"`
+	CanonicalTitle      string        `json:"canonical_title"`
+	OriginalTitle       string        `json:"original_title"`
+	Year                int           `json:"year"`
+	TMDBID              int           `json:"tmdb_id"`
+	IMDBID              string        `json:"imdb_id"`
+	Plot                string        `json:"plot"`
+	Tagline             string        `json:"tagline"`
+	Language            string        `json:"language"`
+	OriginCountry       []string      `json:"origin_country"`
+	Genres              []string      `json:"genres"`
+	Keywords            []string      `json:"keywords"`
+	Cast                []CastMember  `json:"cast"`
+	Crew                []CrewMember  `json:"crew"`
+	Actors              string        `json:"actors"`
+	ScoreIMDB           float64       `json:"score_imdb"`
+	ScoreRottenTomatoes int           `json:"score_rotten_tomatoes"`
+	ScoreMetacritic     int           `json:"score_metacritic"`
+	ScoreTMDb           float64       `json:"score_tmdb"`
+	Runtime             int           `json:"runtime"`
+	Certification       string        `json:"certification"`
+	PosterPath          string        `json:"poster_path"`
+	BackdropPath        string        `json:"backdrop_path"`
+	LogoPath            string        `json:"logo_path"`
+	ClearartPath        string        `json:"clearart_path"`
+	DiscartPath         string        `json:"discart_path"`
+	ReleaseDate         string        `json:"release_date"`
+	TotalVersions       int           `json:"total_versions"`
+	EnrichmentStatus    string        `json:"enrichment_status"`
+	EnrichmentVersion   int           `json:"enrichment_version"`
+	LastEnrichedAt      string        `json:"last_enriched_at"`
+	EnrichmentSources   []string      `json:"enrichment_sources"`
+	Versions            []VersionInfo `json:"versions"`
 }
 
 // CatalogStats represents catalogue statistics.
 type CatalogStats struct {
-	MovieCount       int `json:"movie_count"`
-	VersionCount     int `json:"version_count"`
-	CompleteMovies   int `json:"complete_movies"`
-	IncompleteMovies int `json:"incomplete_movies"`
-	CompleteVersions int `json:"complete_versions"`
+	MovieCount         int `json:"movie_count"`
+	VersionCount       int `json:"version_count"`
+	CompleteMovies     int `json:"complete_movies"`
+	IncompleteMovies   int `json:"incomplete_movies"`
+	CompleteVersions   int `json:"complete_versions"`
 	IncompleteVersions int `json:"incomplete_versions"`
-	MissingCovers    int `json:"missing_covers"`
-	MissingPosters   int `json:"missing_posters"`
-	APIKeysConfigured int `json:"api_keys_configured"`
+	MissingCovers      int `json:"missing_covers"`
+	MissingPosters     int `json:"missing_posters"`
+	APIKeysConfigured  int `json:"api_keys_configured"`
 }
 
 // HandleListMovies returns paginated list of movies.
@@ -591,10 +591,10 @@ func HandleReprocessMovie(database *sql.DB) gin.HandlerFunc {
 		}
 
 		c.JSON(http.StatusOK, gin.H{
-			"movie_id":        id,
-			"status":          "reprocessing_queued",
-			"versions_reset":  len(versionIDs),
-			"message":         "Movie queued for re-processing. Run catalog-scan scan to process.",
+			"movie_id":       id,
+			"status":         "reprocessing_queued",
+			"versions_reset": len(versionIDs),
+			"message":        "Movie queued for re-processing. Run catalog-scan scan to process.",
 		})
 	}
 }
