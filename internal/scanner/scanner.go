@@ -2,31 +2,69 @@ package scanner
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/hirochachacha/go-smb2"
+	"llm-catalog/internal/smb"
+
+	"llm-catalog/internal/assets"
 	"llm-catalog/internal/config"
+	"llm-catalog/internal/db"
+	"llm-catalog/internal/llm"
+	"llm-catalog/internal/metadata"
 )
 
 // Scanner walks endpoints recursively, detects movies, and populates the DB.
 type Scanner struct {
 	cfg      *config.Config
 	database *sql.DB
-	mu       sync.Mutex
+	llm      *llm.Client
+	smb      *smb.Client
+	meta     *metadata.Enricher
+	ast      *assets.Manager
+
+	// llmMu guards sequential LLM execution.
+	llmMu sync.Mutex
 }
 
-// New creates a Scanner.
-func New(cfg *config.Config, database *sql.DB) *Scanner {
-	return &Scanner{cfg: cfg, database: database}
+// New creates a Scanner wired with all subsystem clients.
+func New(cfg *config.Config, database *sql.DB, llmClient *llm.Client, enricher *metadata.Enricher, assetMgr *assets.Manager) *Scanner {
+	return &Scanner{
+		cfg:      cfg,
+		database: database,
+		llm:      llmClient,
+		meta:     enricher,
+		ast:      assetMgr,
+	}
 }
 
-// Scan walks all configured endpoints.
+// SetSMBClient attaches an SMB session for directory listing and file access.
+func (s *Scanner) SetSMBClient(client *smb.Client) {
+	s.smb = client
+}
+
+// Scan walks all configured endpoints, parallelized by root division.
 func (s *Scanner) Scan(rescanOnly bool) error {
 	slog.Info("starting scan", "rescan_only", rescanOnly, "endpoints", len(s.cfg.Endpoints))
+
+	if len(s.cfg.Endpoints) == 0 {
+		slog.Warn("no endpoints configured")
+		return nil
+	}
+
+	if err := s.ast.EnsureDirs(); err != nil {
+		return fmt.Errorf("ensure asset dirs: %w", err)
+	}
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(s.cfg.Endpoints))
@@ -44,12 +82,16 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 	wg.Wait()
 	close(errCh)
 
+	var firstErr error
 	for err := range errCh {
+		if firstErr == nil {
+			firstErr = err
+		}
 		slog.Error("scan error", "error", err)
 	}
 
 	slog.Info("scan complete")
-	return nil
+	return firstErr
 }
 
 func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOnly bool) error {
@@ -59,17 +101,128 @@ func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOn
 		return fmt.Errorf("unsupported endpoint type %q: only smb:// roots supported in Phase 1", ep.Type)
 	}
 
-	// Walk the SMB root recursively.
-	return s.walkDirectory(ctx, ep, ep.Root, rescanOnly)
+	host, port, shareName, rootDir, err := smb.ParseShareURL(ep.Root)
+	if err != nil {
+		return fmt.Errorf("parse share url %q: %w", ep.Root, err)
+	}
+
+	// Dial SMB using per-endpoint credentials
+	scfg := smb.Config{
+		Username:    ep.Username,
+		Password:    ep.Password,
+		Domain:      ep.Domain,
+		Workstation: ep.Workgroup,
+		Port:        port,
+		Timeout:     time.Duration(ep.TimeoutSeconds) * time.Second,
+	}
+	if scfg.Timeout == 0 {
+		scfg.Timeout = 30 * time.Second
+	}
+
+	client, err := smb.Dial(host, scfg)
+	if err != nil {
+		return fmt.Errorf("smb dial: %w", err)
+	}
+	defer client.Close()
+
+	share, err := client.Mount(shareName)
+	if err != nil {
+		return fmt.Errorf("mount share %q: %w", shareName, err)
+	}
+
+	// Root division: walk subdirectories at root_division_depth in parallel
+	depth := s.cfg.Scanner.RootDivisionDepth
+	if depth <= 0 {
+		depth = 1
+	}
+
+	startPath := rootDir
+	if startPath == "" {
+		startPath = "."
+	}
+
+	divDirs, err := collectDivisionDirs(share, startPath, depth)
+	if err != nil {
+		return fmt.Errorf("collect division dirs: %w", err)
+	}
+
+	if len(divDirs) <= 1 {
+		return s.walkDirectory(ctx, ep, share, startPath, rescanOnly)
+	}
+
+	// Process each division directory in its own goroutine, limited by worker count
+	var divWg sync.WaitGroup
+	divErrCh := make(chan error, len(divDirs))
+
+	workerCount := s.cfg.Scanner.WorkerCount
+	if workerCount <= 0 {
+		workerCount = 4
+	}
+	sem := make(chan struct{}, workerCount)
+
+	for _, divDir := range divDirs {
+		sem <- struct{}{} // acquire slot
+		divWg.Add(1)
+		go func(dir string) {
+			defer divWg.Done()
+			defer func() { <-sem }() // release slot
+			if err := s.walkDirectory(ctx, ep, share, dir, rescanOnly); err != nil {
+				divErrCh <- fmt.Errorf("division dir %q: %w", dir, err)
+			}
+		}(divDir)
+	}
+
+	divWg.Wait()
+	close(divErrCh)
+
+	var firstErr error
+	for err := range divErrCh {
+		if firstErr == nil {
+			firstErr = err
+		}
+		slog.Error("division scan error", "error", err)
+	}
+
+	return firstErr
 }
 
-func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, dirPath string, rescanOnly bool) error {
+// collectDivisionDirs returns subdirectories at the given depth for root division.
+func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]string, error) {
+	if depth <= 1 {
+		return []string{startPath}, nil
+	}
+
+	entries, err := smb.ListDir(share, startPath)
+	if err != nil {
+		return nil, err
+	}
+
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir {
+			subPath := filepath.Join(startPath, e.Name)
+			subDirs, err := collectDivisionDirs(share, subPath, depth-1)
+			if err != nil {
+				slog.Warn("failed to collect sub-division dirs", "path", subPath, "error", err)
+				continue
+			}
+			dirs = append(dirs, subDirs...)
+		}
+	}
+
+	if len(dirs) == 0 {
+		return []string{startPath}, nil
+	}
+	return dirs, nil
+}
+
+func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, share *smb2.Share, dirPath string, rescanOnly bool) error {
 	slog.Debug("walking directory", "path", dirPath)
 
-	entries, err := listSMBDirectory(ep, dirPath)
+	entries, err := smb.ListDir(share, dirPath)
 	if err != nil {
 		slog.Warn("failed to list directory", "path", dirPath, "error", err)
-		return err
+		return nil // skip unreadable dirs, continue
 	}
 
 	for _, entry := range entries {
@@ -80,34 +233,229 @@ func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, dirPath
 		fullPath := filepath.Join(dirPath, entry.Name)
 
 		if entry.IsDir {
-			// Recurse into subdirectory
-			if err := s.walkDirectory(ctx, ep, fullPath, rescanOnly); err != nil {
+			if err := s.walkDirectory(ctx, ep, share, fullPath, rescanOnly); err != nil {
 				return err
 			}
 			continue
 		}
 
-		// Process video files
-		if isVideoFile(entry.Name, s.cfg.Scanner.VideoExtensions) {
-			if err := s.processVideoFile(ep, fullPath, rescanOnly); err != nil {
-				slog.Warn("failed to process video file", "path", fullPath, "error", err)
-			}
+		if !isVideoFile(entry.Name, s.cfg.Scanner.VideoExtensions) {
+			continue
+		}
+
+		if err := s.processVideoFile(ctx, ep, share, fullPath, entry.Size, entry.ModTime, rescanOnly); err != nil {
+			slog.Warn("failed to process video file", "path", fullPath, "error", err)
 		}
 	}
 
 	return nil
 }
 
-func (s *Scanner) processVideoFile(_ config.Endpoint, filePath string, _ bool) error {
+func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share *smb2.Share, filePath string, fileSize int64, modTime time.Time, rescanOnly bool) error {
 	slog.Debug("processing video file", "path", filePath)
 
-	// TODO: fingerprint + change detection
-	// TODO: metadata enrichment via TMDB/OMDB
-	// TODO: thumbnail generation
-	// TODO: LLM for ambiguous content
-	// TODO: DB insert
+	// Compute fingerprint: path + size + mtime + hash
+	fingerprint, err := s.computeFingerprint(share, filePath, fileSize, modTime)
+	if err != nil {
+		return fmt.Errorf("compute fingerprint: %w", err)
+	}
 
+	// Change detection: skip if fingerprint unchanged (unless full rescan)
+	if rescanOnly {
+		stored, err := db.GetScanState(s.database, filePath)
+		if err != nil {
+			slog.Warn("scan state lookup failed", "path", filePath, "error", err)
+		}
+		if stored == fingerprint {
+			slog.Debug("file unchanged, skipping", "path", filePath)
+			return nil
+		}
+	}
+
+	// Dedupe: skip if this fingerprint already exists for another version
+	count, err := db.CountByFingerprint(s.database, fingerprint)
+	if err != nil {
+		return fmt.Errorf("count fingerprint: %w", err)
+	}
+	if count > 0 {
+		slog.Debug("fingerprint already catalogued, skipping", "path", filePath)
+		return nil
+	}
+
+	// Deterministic detection: parse title from filename
+	title, year, confidence := detectFromFilename(filepath.Base(filePath))
+
+	var movie *metadata.Movie
+	threshold := 0.7
+
+	if confidence >= threshold {
+		// Deterministic detection succeeded — enrich via TMDB/OMDB
+		movie, err = s.meta.Enrich(title, strconv.Itoa(year))
+		if err != nil {
+			slog.Warn("metadata enrichment failed for deterministic title", "title", title, "error", err)
+			movie = &metadata.Movie{CanonicalTitle: title, Year: year}
+		}
+	} else {
+		// Ambiguous — use LLM only (sequential, with fallback)
+		s.llmMu.Lock()
+		ident, identErr := s.llm.IdentifyMovie(fmt.Sprintf("Identify the movie from this filename: %s", filepath.Base(filePath)))
+		s.llmMu.Unlock()
+		if identErr != nil {
+			slog.Warn("LLM identification failed", "path", filePath, "error", identErr)
+			movie = &metadata.Movie{CanonicalTitle: title, Year: year}
+		} else {
+			movie, err = s.meta.Enrich(ident.Title, strconv.Itoa(ident.Year))
+			if err != nil {
+				slog.Warn("metadata enrichment failed for LLM title", "title", ident.Title, "error", err)
+				movie = &metadata.Movie{CanonicalTitle: ident.Title, Year: ident.Year}
+			}
+		}
+	}
+
+	if movie == nil {
+		movie = &metadata.Movie{CanonicalTitle: title, Year: year}
+	}
+
+	// Upsert canonical movie
+	movieRow := db.MovieRow{
+		CanonicalTitle:         movie.CanonicalTitle,
+		Year:                   movie.Year,
+		TMDBID:                 movie.TMDBID,
+		IMDBID:                 movie.IMDBID,
+		Plot:                   movie.Plot,
+		Language:               movie.Language,
+		Actors:                 movie.Actors,
+		ScoreIMDB:              movie.ScoreIMDB,
+		ScoreRottenTomatoes:    movie.ScoreRottenTomato,
+	}
+	movieID, err := db.UpsertMovie(s.database, movieRow)
+	if err != nil {
+		return fmt.Errorf("upsert movie: %w", err)
+	}
+
+	// Generate assets (cover from poster, thumbnails, frames)
+	coverPath := ""
+	thumbLow := ""
+	thumbHigh := ""
+	var framePaths []string
+
+	if movie.PosterPath != "" {
+		posterURL := s.posterURL(movie.PosterPath)
+		coverPath, err = s.ast.DownloadCover(int(movieID), posterURL)
+		if err != nil {
+			slog.Warn("cover download failed", "movie", movie.CanonicalTitle, "error", err)
+		}
+	}
+
+	if coverPath != "" {
+		thumbLow, thumbHigh, err = s.ast.GenerateThumbnails(int(movieID), coverPath)
+		if err != nil {
+			slog.Warn("thumbnail generation failed", "movie", movie.CanonicalTitle, "error", err)
+		}
+	}
+
+	if s.cfg.Assets.GenerateVideoThumbnails {
+		framePaths, err = s.ast.GenerateFrames(int(movieID), filePath)
+		if err != nil {
+			slog.Warn("frame generation failed", "path", filePath, "error", err)
+		}
+	}
+
+	// Insert version row
+	versionRow := db.VersionRow{
+		MovieID:               movieID,
+		EndpointID:            ep.ID,
+		DirectoryPath:         filepath.Dir(filePath),
+		FilePath:              filePath,
+		RemoteURL:             ep.Root + filePath,
+		Quality:               detectQuality(filepath.Base(filePath)),
+		SubtitleLanguages:     "",
+		CoverPath:             coverPath,
+		ThumbnailLowPath:      thumbLow,
+		ThumbnailHighPath:     thumbHigh,
+		FramePaths:            strings.Join(framePaths, ","),
+		Fingerprint:           fingerprint,
+	}
+	if _, err := db.InsertVersion(s.database, versionRow); err != nil {
+		return fmt.Errorf("insert version: %w", err)
+	}
+
+	// Record scan state
+	if err := db.UpsertScanState(s.database, filepath.Dir(filePath), filePath, fingerprint); err != nil {
+		return fmt.Errorf("upsert scan state: %w", err)
+	}
+
+	slog.Info("catalogued movie", "title", movie.CanonicalTitle, "year", movie.Year, "path", filePath)
 	return nil
+}
+
+func (s *Scanner) posterURL(posterPath string) string {
+	return "https://image.tmdb.org/t/p/w500" + posterPath
+}
+
+func (s *Scanner) computeFingerprint(share *smb2.Share, filePath string, fileSize int64, modTime time.Time) (string, error) {
+	h := smb.SHA256()
+	hashStr, err := smb.HashFile(share, filePath, h)
+	if err != nil {
+		return "", fmt.Errorf("hash file: %w", err)
+	}
+
+	data := fmt.Sprintf("%s|%d|%d|%s", filePath, fileSize, modTime.Unix(), hashStr)
+	sum := sha256.Sum256([]byte(data))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// detectFromFilename extracts a candidate title and year from a filename.
+func detectFromFilename(name string) (string, int, float64) {
+	base := strings.TrimSuffix(name, filepath.Ext(name))
+	base = strings.ReplaceAll(base, ".", " ")
+	base = strings.ReplaceAll(base, "_", " ")
+	base = strings.ReplaceAll(base, "-", " ")
+
+	year := 0
+	confidence := 0.5
+
+	parts := strings.Fields(base)
+	for i, p := range parts {
+		if len(p) == 4 {
+			if y := parseYear(p); y > 1900 && y < 2100 {
+				year = y
+				parts = append(parts[:i], parts[i+1:]...)
+				confidence = 0.8
+				break
+			}
+		}
+	}
+
+	title := strings.TrimSpace(strings.Join(parts, " "))
+	return title, year, confidence
+}
+
+func parseYear(s string) int {
+	var y int
+	_, err := fmt.Sscanf(s, "%d", &y)
+	if err != nil {
+		return 0
+	}
+	return y
+}
+
+func detectQuality(name string) string {
+	lower := strings.ToLower(name)
+	switch {
+	case strings.Contains(lower, "4k") || strings.Contains(lower, "2160p"):
+		return "4K"
+	case strings.Contains(lower, "1080p"):
+		return "1080p"
+	case strings.Contains(lower, "720p"):
+		return "720p"
+	case strings.Contains(lower, "bluray") || strings.Contains(lower, "blu-ray") || strings.Contains(lower, "bdrip"):
+		return "BluRay"
+	case strings.Contains(lower, "dvdrip") || strings.Contains(lower, "dvd"):
+		return "DVD"
+	default:
+		return "Unknown"
+	}
 }
 
 func isVideoFile(name string, extensions []string) bool {
@@ -120,16 +468,5 @@ func isVideoFile(name string, extensions []string) bool {
 	return false
 }
 
-// listSMBDirectory lists entries in an SMB directory. Stub for Phase 1.
-func listSMBDirectory(_ config.Endpoint, _ string) ([]SMBEntry, error) {
-	// SMB listing not yet implemented — return empty for now.
-	return nil, nil
-}
-
-// SMBEntry represents a directory entry.
-type SMBEntry struct {
-	Name    string
-	IsDir   bool
-	Size    int64
-	ModTime int64
-}
+var _ = io.Copy // ensure io import used if needed
+var _ = time.Second
