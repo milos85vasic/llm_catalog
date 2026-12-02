@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,30 +22,30 @@ type LLMConfig struct {
 
 // ProviderConfig is a single LLM provider in the chain.
 type ProviderConfig struct {
-	Name         string `yaml:"name"`
-	Type         string `yaml:"type"`        // openai | anthropic | ollama
-	BaseURL      string `yaml:"base_url"`
-	APIKey       string `yaml:"api_key"`
-	Model        string `yaml:"model"`
-	MaxTokens    int    `yaml:"max_tokens"`
+	Name         string  `yaml:"name"`
+	Type         string  `yaml:"type"` // openai | anthropic | ollama
+	BaseURL      string  `yaml:"base_url"`
+	APIKey       string  `yaml:"api_key"`
+	Model        string  `yaml:"model"`
+	MaxTokens    int     `yaml:"max_tokens"`
 	Temperature  float64 `yaml:"temperature"`
-	QualityScore int    `yaml:"quality_score"`
-	Enabled      bool   `yaml:"enabled"`
+	QualityScore int     `yaml:"quality_score"`
+	Enabled      bool    `yaml:"enabled"`
 }
 
 // ExecutionConfig controls LLM invocation behavior.
 type ExecutionConfig struct {
-	Sequential                bool   `yaml:"sequential"`
-	MaxConcurrent             int    `yaml:"max_concurrent"`
-	TimeoutSeconds            int    `yaml:"timeout_seconds"`
-	MaxRetries                int    `yaml:"max_retries"`
-	FallbackBelowQualityScore int    `yaml:"fallback_below_quality_score"`
-	OnlyOnAmbiguous           bool   `yaml:"only_on_ambiguous"`
+	Sequential                bool `yaml:"sequential"`
+	MaxConcurrent             int  `yaml:"max_concurrent"`
+	TimeoutSeconds            int  `yaml:"timeout_seconds"`
+	MaxRetries                int  `yaml:"max_retries"`
+	FallbackBelowQualityScore int  `yaml:"fallback_below_quality_score"`
+	OnlyOnAmbiguous           bool `yaml:"only_on_ambiguous"`
 }
 
 // LoadLLMConfig reads llm.yaml.
 func LoadLLMConfig(path string) (*LLMConfig, error) {
-	data, err := readFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read llm config %s: %w", path, err)
 	}
@@ -95,9 +96,9 @@ func (c *LLMConfig) EnabledProviders() []ProviderConfig {
 
 // Client makes LLM calls sequentially through the provider chain.
 type Client struct {
-	cfg   *LLMConfig
-	mu    sync.Mutex  // guards sequential execution
-	http  *http.Client
+	cfg  *LLMConfig
+	mu   sync.Mutex // guards sequential execution
+	http *http.Client
 }
 
 // NewClient creates an LLM client.
@@ -196,10 +197,10 @@ func (c *Client) callOpenAI(p ProviderConfig, prompt string) (*IdentificationRes
 
 func (c *Client) callAnthropic(p ProviderConfig, prompt string) (*IdentificationResult, error) {
 	body := map[string]interface{}{
-		"model":         p.Model,
-		"max_tokens":    p.MaxTokens,
-		"temperature":   p.Temperature,
-		"system":        "You are a movie identification assistant. Given a video filename or directory description, identify the most likely movie title and year. Respond with JSON only: {\"title\": \"...\", \"year\": 2024, \"confidence\": 0.95, \"reasoning\": \"...\"}",
+		"model":       p.Model,
+		"max_tokens":  p.MaxTokens,
+		"temperature": p.Temperature,
+		"system":      "You are a movie identification assistant. Given a video filename or directory description, identify the most likely movie title and year. Respond with JSON only: {\"title\": \"...\", \"year\": 2024, \"confidence\": 0.95, \"reasoning\": \"...\"}",
 		"messages": []map[string]string{
 			{"role": "user", "content": prompt},
 		},
@@ -223,10 +224,10 @@ func (c *Client) callAnthropic(p ProviderConfig, prompt string) (*Identification
 
 func (c *Client) callOllama(p ProviderConfig, prompt string) (*IdentificationResult, error) {
 	body := map[string]interface{}{
-		"model":       p.Model,
-		"prompt":      "You are a movie identification assistant. Respond with JSON only: {\"title\": \"...\", \"year\": 2024, \"confidence\": 0.95, \"reasoning\": \"...\"}\n\n" + prompt,
-		"stream":      false,
-		"format":      "json",
+		"model":  p.Model,
+		"prompt": "You are a movie identification assistant. Respond with JSON only: {\"title\": \"...\", \"year\": 2024, \"confidence\": 0.95, \"reasoning\": \"...\"}\n\n" + prompt,
+		"stream": false,
+		"format": "json",
 		"options": map[string]interface{}{
 			"temperature": p.Temperature,
 		},
@@ -306,6 +307,4 @@ func parseIdentification(content string) (*IdentificationResult, error) {
 	return &result, nil
 }
 
-var readFile = func(path string) ([]byte, error) { return nil, nil }
 
-// TODO: replace readFile stub with os.ReadFile in production build

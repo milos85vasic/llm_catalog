@@ -9,25 +9,25 @@ import (
 
 // Endpoint represents a single scan target (one of potentially many).
 type Endpoint struct {
-	ID                       string `yaml:"id"`
-	Name                     string `yaml:"name"`
-	Type                     string `yaml:"type"`
-	Root                     string `yaml:"root"`
-	Username                 string `yaml:"username"`
-	Password                 string `yaml:"password"`
-	Domain                   string `yaml:"domain"`
-	Workgroup                string `yaml:"workgroup"`
-	Port                     int    `yaml:"port"`
-	TimeoutSeconds           int    `yaml:"timeout_seconds"`
-	MaxConcurrentListings    int    `yaml:"max_concurrent_listings"`
+	ID                    string `yaml:"id"`
+	Name                  string `yaml:"name"`
+	Type                  string `yaml:"type"`
+	Root                  string `yaml:"root"`
+	Username              string `yaml:"username"`
+	Password              string `yaml:"password"`
+	Domain                string `yaml:"domain"`
+	Workgroup             string `yaml:"workgroup"`
+	Port                  int    `yaml:"port"`
+	TimeoutSeconds        int    `yaml:"timeout_seconds"`
+	MaxConcurrentListings int    `yaml:"max_concurrent_listings"`
 }
 
 // Database config.
 type Database struct {
-	Path                 string `yaml:"path"`
-	WalMode              bool   `yaml:"wal_mode"`
-	MaxOpenConnections   int    `yaml:"max_open_connections"`
-	MaxIdleConnections   int    `yaml:"max_idle_connections"`
+	Path               string `yaml:"path"`
+	WalMode            bool   `yaml:"wal_mode"`
+	MaxOpenConnections int    `yaml:"max_open_connections"`
+	MaxIdleConnections int    `yaml:"max_idle_connections"`
 }
 
 // Assets config.
@@ -46,49 +46,50 @@ type Assets struct {
 
 // Scanner config.
 type Scanner struct {
-	WorkerCount         int      `yaml:"worker_count"`
-	RootDivisionDepth   int      `yaml:"root_division_depth"`
-	SkipUnchanged       bool     `yaml:"skip_unchanged"`
-	HashAlgorithm       string   `yaml:"hash_algorithm"`
-	VideoExtensions     []string `yaml:"video_extensions"`
-	SubtitleExtensions  []string `yaml:"subtitle_extensions"`
+	WorkerCount             int      `yaml:"worker_count"`
+	RootDivisionDepth       int      `yaml:"root_division_depth"`
+	SkipUnchanged           bool     `yaml:"skip_unchanged"`
+	HashAlgorithm           string   `yaml:"hash_algorithm"`
+	VideoExtensions         []string `yaml:"video_extensions"`
+	SubtitleExtensions      []string `yaml:"subtitle_extensions"`
+	MetadataConfidenceThreshold float64 `yaml:"metadata_confidence_threshold"`
 }
 
 // TMDB config.
 type TMDB struct {
-	APIKey                 string `yaml:"api_key"`
-	APIReadAccessToken     string `yaml:"api_read_access_token"`
-	BaseURL                string `yaml:"base_url"`
-	ImageBaseURL           string `yaml:"image_base_url"`
-	TimeoutSeconds         int    `yaml:"timeout_seconds"`
-	RateLimitPerSecond     int    `yaml:"rate_limit_per_second"`
-	EnableOMDBFallback     bool   `yaml:"enable_omdb_fallback"`
+	APIKey             string `yaml:"api_key"`
+	APIReadAccessToken string `yaml:"api_read_access_token"`
+	BaseURL            string `yaml:"base_url"`
+	ImageBaseURL       string `yaml:"image_base_url"`
+	TimeoutSeconds     int    `yaml:"timeout_seconds"`
+	RateLimitPerSecond int    `yaml:"rate_limit_per_second"`
+	EnableOMDBFallback bool   `yaml:"enable_omdb_fallback"`
 }
 
 // OMDB config.
 type OMDB struct {
-	APIKey        string `yaml:"api_key"`
-	BaseURL       string `yaml:"base_url"`
-	TimeoutSeconds int   `yaml:"timeout_seconds"`
-	RateLimitPerSecond int `yaml:"rate_limit_per_second"`
+	APIKey             string `yaml:"api_key"`
+	BaseURL            string `yaml:"base_url"`
+	TimeoutSeconds     int    `yaml:"timeout_seconds"`
+	RateLimitPerSecond int    `yaml:"rate_limit_per_second"`
 }
 
 // LLM config references the provider chain file.
 type LLM struct {
-	ConfigPath     string `yaml:"config_path"`
-	Sequential     bool   `yaml:"sequential"`
-	MaxConcurrent  int    `yaml:"max_concurrent"`
-	TimeoutSeconds int    `yaml:"timeout_seconds"`
-	MaxRetries     int    `yaml:"max_retries"`
-	OnlyOnAmbiguous bool  `yaml:"only_on_ambiguous"`
+	ConfigPath      string `yaml:"config_path"`
+	Sequential      bool   `yaml:"sequential"`
+	MaxConcurrent   int    `yaml:"max_concurrent"`
+	TimeoutSeconds  int    `yaml:"timeout_seconds"`
+	MaxRetries      int    `yaml:"max_retries"`
+	OnlyOnAmbiguous bool   `yaml:"only_on_ambiguous"`
 }
 
 // OpenCV config.
 type OpenCV struct {
-	Enabled              bool    `yaml:"enabled"`
-	LibraryPath          string  `yaml:"library_path"`
-	ExtractFrames        bool    `yaml:"extract_frames"`
-	FramesPerVideo       int     `yaml:"frames_per_video"`
+	Enabled                bool    `yaml:"enabled"`
+	LibraryPath            string  `yaml:"library_path"`
+	ExtractFrames          bool    `yaml:"extract_frames"`
+	FramesPerVideo         int     `yaml:"frames_per_video"`
 	DeterministicThreshold float64 `yaml:"deterministic_threshold"`
 }
 
@@ -101,11 +102,11 @@ type Rescan struct {
 
 // Logging config.
 type Logging struct {
-	Level              string `yaml:"level"`
-	Format             string `yaml:"format"`
-	Output             string `yaml:"output"`
-	RotateMaxSizeMB    int    `yaml:"rotate_max_size_mb"`
-	RotateMaxBackups   int    `yaml:"rotate_max_backups"`
+	Level            string `yaml:"level"`
+	Format           string `yaml:"format"`
+	Output           string `yaml:"output"`
+	RotateMaxSizeMB  int    `yaml:"rotate_max_size_mb"`
+	RotateMaxBackups int    `yaml:"rotate_max_backups"`
 }
 
 // Config is the root configuration structure.

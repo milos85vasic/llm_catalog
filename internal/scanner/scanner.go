@@ -318,15 +318,15 @@ func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share 
 
 	// Upsert canonical movie
 	movieRow := db.MovieRow{
-		CanonicalTitle:         movie.CanonicalTitle,
-		Year:                   movie.Year,
-		TMDBID:                 movie.TMDBID,
-		IMDBID:                 movie.IMDBID,
-		Plot:                   movie.Plot,
-		Language:               movie.Language,
-		Actors:                 movie.Actors,
-		ScoreIMDB:              movie.ScoreIMDB,
-		ScoreRottenTomatoes:    movie.ScoreRottenTomato,
+		CanonicalTitle:      movie.CanonicalTitle,
+		Year:                movie.Year,
+		TMDBID:              movie.TMDBID,
+		IMDBID:              movie.IMDBID,
+		Plot:                movie.Plot,
+		Language:            movie.Language,
+		Actors:              movie.Actors,
+		ScoreIMDB:           movie.ScoreIMDB,
+		ScoreRottenTomatoes: movie.ScoreRottenTomato,
 	}
 	movieID, err := db.UpsertMovie(s.database, movieRow)
 	if err != nil {
@@ -363,18 +363,18 @@ func (s *Scanner) processVideoFile(_ context.Context, ep config.Endpoint, share 
 
 	// Insert version row
 	versionRow := db.VersionRow{
-		MovieID:               movieID,
-		EndpointID:            ep.ID,
-		DirectoryPath:         filepath.Dir(filePath),
-		FilePath:              filePath,
-		RemoteURL:             ep.Root + filePath,
-		Quality:               detectQuality(filepath.Base(filePath)),
-		SubtitleLanguages:     "",
-		CoverPath:             coverPath,
-		ThumbnailLowPath:      thumbLow,
-		ThumbnailHighPath:     thumbHigh,
-		FramePaths:            strings.Join(framePaths, ","),
-		Fingerprint:           fingerprint,
+		MovieID:           movieID,
+		EndpointID:        ep.ID,
+		DirectoryPath:     filepath.Dir(filePath),
+		FilePath:          filePath,
+		RemoteURL:         ep.Root + filePath,
+		Quality:           detectQuality(filepath.Base(filePath)),
+		SubtitleLanguages: "",
+		CoverPath:         coverPath,
+		ThumbnailLowPath:  thumbLow,
+		ThumbnailHighPath: thumbHigh,
+		FramePaths:        strings.Join(framePaths, ","),
+		Fingerprint:       fingerprint,
 	}
 	if _, err := db.InsertVersion(s.database, versionRow); err != nil {
 		return fmt.Errorf("insert version: %w", err)

@@ -24,12 +24,12 @@ type Client struct {
 
 // Config holds SMB connection parameters.
 type Config struct {
-	Username  string
-	Password  string
-	Domain    string
+	Username    string
+	Password    string
+	Domain      string
 	Workstation string
-	Port      int
-	Timeout   time.Duration
+	Port        int
+	Timeout     time.Duration
 }
 
 // Entry represents a directory entry.

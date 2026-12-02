@@ -8,19 +8,19 @@ import (
 
 // MovieRow represents a canonical movie.
 type MovieRow struct {
-	ID                      int64
-	CanonicalTitle          string
-	Year                    int
-	TMDBID                  int
-	IMDBID                  string
-	Plot                    string
-	Language                string
-	Actors                  string
-	ScoreIMDB               float64
-	ScoreRottenTomatoes     float64
-	TotalVersions           int
-	CreatedAt               string
-	UpdatedAt               string
+	ID                  int64
+	CanonicalTitle      string
+	Year                int
+	TMDBID              int
+	IMDBID              string
+	Plot                string
+	Language            string
+	Actors              string
+	ScoreIMDB           float64
+	ScoreRottenTomatoes float64
+	TotalVersions       int
+	CreatedAt           string
+	UpdatedAt           string
 }
 
 // VersionRow represents one instance of a movie in a directory.

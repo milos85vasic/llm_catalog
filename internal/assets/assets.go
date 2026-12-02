@@ -17,16 +17,16 @@ import (
 type AssetType string
 
 const (
-	AssetTypeCover       AssetType = "cover"
-	AssetTypeThumbnailLow AssetType = "thumbnail_low"
+	AssetTypeCover         AssetType = "cover"
+	AssetTypeThumbnailLow  AssetType = "thumbnail_low"
 	AssetTypeThumbnailHigh AssetType = "thumbnail_high"
-	AssetTypeFrame       AssetType = "frame"
+	AssetTypeFrame         AssetType = "frame"
 )
 
 // Manager handles generation and storage of movie assets.
 type Manager struct {
-	cfg   config.Assets
-	http  *http.Client
+	cfg  config.Assets
+	http *http.Client
 }
 
 // NewManager creates an assets manager.
@@ -199,5 +199,3 @@ func copyFile(src, dst string) error {
 	_, err = io.Copy(out, in)
 	return err
 }
-
-

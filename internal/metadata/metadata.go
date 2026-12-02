@@ -17,22 +17,22 @@ import (
 
 // Movie holds enriched movie details from open-source APIs.
 type Movie struct {
-	TMDBID             int
-	IMDBID             string
-	CanonicalTitle     string
-	Year               int
-	Plot               string
-	Language           string
-	Actors             string
-	ScoreIMDB          float64
-	ScoreRottenTomato  float64
-	PosterPath         string
-	BackdropPath       string
-	ReleaseDate        string
-	Runtime            int
-	Genres             []string
-	SubtitleLanguages  []string
-	Quality            string
+	TMDBID            int
+	IMDBID            string
+	CanonicalTitle    string
+	Year              int
+	Plot              string
+	Language          string
+	Actors            string
+	ScoreIMDB         float64
+	ScoreRottenTomato float64
+	PosterPath        string
+	BackdropPath      string
+	ReleaseDate       string
+	Runtime           int
+	Genres            []string
+	SubtitleLanguages []string
+	Quality           string
 }
 
 // Provider is a movie metadata source.
@@ -44,17 +44,17 @@ type Provider interface {
 
 // TMDB implements the Provider interface using The Movie Database API.
 type TMDB struct {
-	cfg          config.TMDB
-	client       *http.Client
-	rateLimiter  *rateLimiter
-	useBearer    bool
+	cfg         config.TMDB
+	client      *http.Client
+	rateLimiter *rateLimiter
+	useBearer   bool
 }
 
 // OMDB implements the Provider interface using the OMDb API.
 type OMDB struct {
-	cfg          config.OMDB
-	client       *http.Client
-	rateLimiter  *rateLimiter
+	cfg         config.OMDB
+	client      *http.Client
+	rateLimiter *rateLimiter
 }
 
 // Enricher tries providers in order until one succeeds.
@@ -97,7 +97,7 @@ func (rl *rateLimiter) wait() {
 	if rl.tokens < 1 {
 		waitTime := (1 - rl.tokens) / rl.rate
 		rl.mu.Unlock()
-		time.Sleep(time.Duration(waitTime*float64(time.Second)))
+		time.Sleep(time.Duration(waitTime * float64(time.Second)))
 		rl.mu.Lock()
 		rl.tokens = 0
 	} else {
@@ -108,10 +108,10 @@ func (rl *rateLimiter) wait() {
 // NewTMDB creates a TMDB provider.
 func NewTMDB(cfg config.TMDB) *TMDB {
 	return &TMDB{
-		cfg:       cfg,
-		client:    &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		cfg:         cfg,
+		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
-		useBearer: cfg.APIReadAccessToken != "",
+		useBearer:   cfg.APIReadAccessToken != "",
 	}
 }
 
@@ -199,14 +199,14 @@ func (t *TMDB) Search(title, year string) (*Movie, error) {
 
 	var result struct {
 		Results []struct {
-			ID           int    `json:"id"`
-			Title        string `json:"title"`
-			ReleaseDate  string `json:"release_date"`
-			PosterPath   string `json:"poster_path"`
-			BackdropPath string `json:"backdrop_path"`
-			Overview     string `json:"overview"`
-			VoteAverage  float64 `json:"vote_average"`
-			OriginalLanguage string `json:"original_language"`
+			ID               int     `json:"id"`
+			Title            string  `json:"title"`
+			ReleaseDate      string  `json:"release_date"`
+			PosterPath       string  `json:"poster_path"`
+			BackdropPath     string  `json:"backdrop_path"`
+			Overview         string  `json:"overview"`
+			VoteAverage      float64 `json:"vote_average"`
+			OriginalLanguage string  `json:"original_language"`
 		} `json:"results"`
 	}
 
@@ -268,16 +268,16 @@ func (t *TMDB) Details(tmdbID int) (*Movie, error) {
 	}
 
 	var result struct {
-		ID             int     `json:"id"`
-		Title          string  `json:"title"`
-		ReleaseDate    string  `json:"release_date"`
-		Overview       string  `json:"overview"`
-		OriginalLanguage string `json:"original_language"`
-		VoteAverage    float64 `json:"vote_average"`
-		Runtime        int     `json:"runtime"`
-		PosterPath     string  `json:"poster_path"`
-		BackdropPath   string  `json:"backdrop_path"`
-		Genres         []struct {
+		ID               int     `json:"id"`
+		Title            string  `json:"title"`
+		ReleaseDate      string  `json:"release_date"`
+		Overview         string  `json:"overview"`
+		OriginalLanguage string  `json:"original_language"`
+		VoteAverage      float64 `json:"vote_average"`
+		Runtime          int     `json:"runtime"`
+		PosterPath       string  `json:"poster_path"`
+		BackdropPath     string  `json:"backdrop_path"`
+		Genres           []struct {
 			Name string `json:"name"`
 		} `json:"genres"`
 		IMDBID string `json:"imdb_id"`
@@ -288,16 +288,16 @@ func (t *TMDB) Details(tmdbID int) (*Movie, error) {
 	}
 
 	m := &Movie{
-		TMDBID:          result.ID,
-		CanonicalTitle:  result.Title,
-		Plot:            result.Overview,
-		Language:        result.OriginalLanguage,
-		ScoreIMDB:       result.VoteAverage,
-		PosterPath:      result.PosterPath,
-		BackdropPath:    result.BackdropPath,
-		ReleaseDate:     result.ReleaseDate,
-		Runtime:         result.Runtime,
-		IMDBID:          result.IMDBID,
+		TMDBID:         result.ID,
+		CanonicalTitle: result.Title,
+		Plot:           result.Overview,
+		Language:       result.OriginalLanguage,
+		ScoreIMDB:      result.VoteAverage,
+		PosterPath:     result.PosterPath,
+		BackdropPath:   result.BackdropPath,
+		ReleaseDate:    result.ReleaseDate,
+		Runtime:        result.Runtime,
+		IMDBID:         result.IMDBID,
 	}
 	for _, g := range result.Genres {
 		m.Genres = append(m.Genres, g.Name)
@@ -348,8 +348,8 @@ func (t *TMDB) Credits(tmdbID int) (string, error) {
 
 	var result struct {
 		Cast []struct {
-			Name string `json:"name"`
-			Order int `json:"order"`
+			Name  string `json:"name"`
+			Order int    `json:"order"`
 		} `json:"cast"`
 	}
 
@@ -403,16 +403,16 @@ func (o *OMDB) Search(title, year string) (*Movie, error) {
 	}
 
 	var result struct {
-		Title       string `json:"Title"`
-		Year        string `json:"Year"`
-		Released    string `json:"Released"`
-		Plot        string `json:"Plot"`
-		Actors      string `json:"Actors"`
-		Language    string `json:"Language"`
-		ImdbRating  string `json:"imdbRating"`
-		ImdbID      string `json:"imdbID"`
-		Poster      string `json:"Poster"`
-		Ratings     []struct {
+		Title      string `json:"Title"`
+		Year       string `json:"Year"`
+		Released   string `json:"Released"`
+		Plot       string `json:"Plot"`
+		Actors     string `json:"Actors"`
+		Language   string `json:"Language"`
+		ImdbRating string `json:"imdbRating"`
+		ImdbID     string `json:"imdbID"`
+		Poster     string `json:"Poster"`
+		Ratings    []struct {
 			Source string `json:"Source"`
 			Value  string `json:"Value"`
 		} `json:"Ratings"`
