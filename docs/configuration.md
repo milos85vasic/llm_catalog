@@ -72,10 +72,37 @@ One or more endpoints to scan. All are merged into a single consistent catalogue
 ### omdb
 | Field | Type | Description |
 |-------|------|-------------|
-| api_key | string | OMDB API key |
+| api_keys | list | OMDB API keys (multi-key rotation on rate-limit/failure) |
+| api_key | string | Deprecated — use api_keys |
 | base_url | string | `https://www.omdbapi.com/` |
 | timeout_seconds | int | Request timeout |
 | rate_limit_per_second | int | Max OMDB requests/sec |
+
+### watchmode
+| Field | Type | Description |
+|-------|------|-------------|
+| api_key | string | Watchmode API key |
+| base_url | string | `https://api.watchmode.com` |
+| timeout_seconds | int | Request timeout |
+| rate_limit_per_second | int | Max Watchmode requests/sec |
+
+### trakt
+| Field | Type | Description |
+|-------|------|-------------|
+| client_id | string | Trakt.tv client ID |
+| client_secret | string | Trakt.tv client secret |
+| base_url | string | `https://api.trakt.tv` |
+| timeout_seconds | int | Request timeout |
+| rate_limit_per_second | int | Max Trakt requests/sec |
+
+### simkl
+| Field | Type | Description |
+|-------|------|-------------|
+| client_id | string | Simkl client ID |
+| client_secret | string | Simkl client secret |
+| base_url | string | `https://api.simkl.org` |
+| timeout_seconds | int | Request timeout |
+| rate_limit_per_second | int | Max Simkl requests/sec |
 
 ### llm
 | Field | Type | Description |
