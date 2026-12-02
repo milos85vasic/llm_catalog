@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -35,6 +36,11 @@ type Scanner struct {
 
 	// llmMu guards sequential LLM execution.
 	llmMu sync.Mutex
+
+	// filesProcessed counts files catalogued this run (for progress logging).
+	filesProcessed int
+	// filesMu guards filesProcessed.
+	filesMu sync.Mutex
 }
 
 // New creates a Scanner wired with all subsystem clients.
@@ -95,16 +101,22 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 }
 
 func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOnly bool) error {
+	fmt.Fprintf(os.Stderr, "DEBUG scanEndpoint START: id=%s root=%s\n", ep.ID, ep.Root)
 	slog.Info("scanning endpoint", "id", ep.ID, "root", ep.Root)
 
 	if !strings.HasPrefix(ep.Root, "smb://") {
 		return fmt.Errorf("unsupported endpoint type %q: only smb:// roots supported in Phase 1", ep.Type)
 	}
 
-	host, port, shareName, rootDir, err := smb.ParseShareURL(ep.Root)
-	if err != nil {
-		return fmt.Errorf("parse share url %q: %w", ep.Root, err)
-	}
+	fmt.Fprintf(os.Stderr, "DEBUG BEFORE ParseShareURL\n")
+	var host string
+	var port int
+	var shareName string
+	var rootDir string
+	var err error
+	host, port, shareName, rootDir, err = smb.ParseShareURL(ep.Root)
+	fmt.Fprintf(os.Stderr, "DEBUG AFTER ParseShareURL: err=%v\n", err)
+	fmt.Fprintf(os.Stderr, "DEBUG parsed URL: host=%s port=%d share=%s dir=%s\n", host, port, shareName, rootDir)
 
 	// Dial SMB using per-endpoint credentials
 	scfg := smb.Config{
@@ -125,12 +137,12 @@ func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOn
 	}
 	defer client.Close()
 
+	fmt.Fprintf(os.Stderr, "DEBUG about to Mount: share=%s\n", shareName)
 	share, err := client.Mount(shareName)
+	fmt.Fprintf(os.Stderr, "DEBUG Mount done: share=%s err=%v\n", shareName, err)
 	if err != nil {
 		return fmt.Errorf("mount share %q: %w", shareName, err)
 	}
-
-	// Root division: walk subdirectories at root_division_depth in parallel
 	depth := s.cfg.Scanner.RootDivisionDepth
 	if depth <= 0 {
 		depth = 1
@@ -140,13 +152,16 @@ func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOn
 	if startPath == "" {
 		startPath = "."
 	}
+	fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs: startPath=%s depth=%d\n", startPath, depth)
 
 	divDirs, err := collectDivisionDirs(share, startPath, depth)
 	if err != nil {
 		return fmt.Errorf("collect division dirs: %w", err)
 	}
+	fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs done: count=%d dirs=%v\n", len(divDirs), divDirs)
 
 	if len(divDirs) <= 1 {
+		fmt.Fprintf(os.Stderr, "DEBUG calling walkDirectory directly: path=%s\n", startPath)
 		return s.walkDirectory(ctx, ep, share, startPath, rescanOnly)
 	}
 
@@ -188,7 +203,10 @@ func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOn
 
 // collectDivisionDirs returns subdirectories at the given depth for root division.
 func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]string, error) {
+	fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs entry: path=%s depth=%d\n", startPath, depth)
+
 	if depth <= 1 {
+		fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs returning single path: %s\n", startPath)
 		return []string{startPath}, nil
 	}
 
@@ -196,6 +214,7 @@ func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs listed: path=%s entries=%d\n", startPath, len(entries))
 
 	var dirs []string
 	for _, e := range entries {
@@ -217,13 +236,17 @@ func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]stri
 }
 
 func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, share *smb2.Share, dirPath string, rescanOnly bool) error {
-	slog.Debug("walking directory", "path", dirPath)
+	fmt.Fprintf(os.Stderr, "DEBUG walkDirectory ENTRY: path=%s\n", dirPath)
+	slog.Info("DEBUG walkDirectory: listing", "path", dirPath)
 
 	entries, err := smb.ListDir(share, dirPath)
+	fmt.Fprintf(os.Stderr, "DEBUG walkDirectory LISTED: path=%s count=%d err=%v\n", dirPath, len(entries), err)
+	slog.Info("DEBUG walkDirectory: listed", "path", dirPath, "count", len(entries), "err", err)
 	if err != nil {
 		slog.Warn("failed to list directory", "path", dirPath, "error", err)
 		return nil // skip unreadable dirs, continue
 	}
+	slog.Info("walkDirectory entries", "path", dirPath, "count", len(entries))
 
 	for _, entry := range entries {
 		if ctx.Err() != nil {
@@ -231,6 +254,7 @@ func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, share *
 		}
 
 		fullPath := filepath.Join(dirPath, entry.Name)
+		fmt.Fprintf(os.Stderr, "DEBUG entry: path=%s isDir=%v size=%d\n", fullPath, entry.IsDir, entry.Size)
 
 		if entry.IsDir {
 			if err := s.walkDirectory(ctx, ep, share, fullPath, rescanOnly); err != nil {
@@ -241,6 +265,14 @@ func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, share *
 
 		if !isVideoFile(entry.Name, s.cfg.Scanner.VideoExtensions) {
 			continue
+		}
+
+		s.filesMu.Lock()
+		s.filesProcessed++
+		count := s.filesProcessed
+		s.filesMu.Unlock()
+		if count%10 == 0 {
+			slog.Info("scan progress", "files_processed", count, "path", fullPath)
 		}
 
 		if err := s.processVideoFile(ctx, ep, share, fullPath, entry.Size, entry.ModTime, rescanOnly); err != nil {
@@ -254,10 +286,19 @@ func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, share *
 func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, share *smb2.Share, filePath string, fileSize int64, modTime time.Time, rescanOnly bool) error {
 	slog.Debug("processing video file", "path", filePath)
 
-	// Compute fingerprint: path + size + mtime + hash
-	fingerprint, err := s.computeFingerprint(share, filePath, fileSize, modTime)
-	if err != nil {
-		return fmt.Errorf("compute fingerprint: %w", err)
+	// Compute fingerprint: path + size + mtime [+ hash unless fast_scan]
+	var fingerprint string
+	var err error
+	if s.cfg.Scanner.FastScan {
+		// Fast mode: skip content hash, use path + size + mtime only
+		data := fmt.Sprintf("%s|%d|%d", filePath, fileSize, modTime.Unix())
+		sum := sha256.Sum256([]byte(data))
+		fingerprint = hex.EncodeToString(sum[:])
+	} else {
+		fingerprint, err = s.computeFingerprint(share, filePath, fileSize, modTime)
+		if err != nil {
+			return fmt.Errorf("compute fingerprint: %w", err)
+		}
 	}
 
 	// Change detection: skip if fingerprint unchanged (unless full rescan)
@@ -284,6 +325,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 
 	// Deterministic detection: parse title from filename
 	title, year, confidence := detectFromFilename(filepath.Base(filePath))
+	fmt.Fprintf(os.Stderr, "DEBUG processVideoFile: file=%s title=%s year=%d confidence=%f\n", filePath, title, year, confidence)
 
 	threshold := s.cfg.Scanner.MetadataConfidenceThreshold
 	if threshold <= 0 {
@@ -313,9 +355,11 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 			}
 		} else {
 			// Ambiguous — use LLM only (sequential, with fallback)
+			fmt.Fprintf(os.Stderr, "DEBUG LLM: calling IdentifyMovie for %s\n", filepath.Base(filePath))
 			s.llmMu.Lock()
 			ident, identErr := s.llm.IdentifyMovie(fmt.Sprintf("Identify the movie from this filename: %s", filepath.Base(filePath)))
 			s.llmMu.Unlock()
+			fmt.Fprintf(os.Stderr, "DEBUG LLM: IdentifyMovie done err=%v\n", identErr)
 			if identErr != nil {
 				slog.Warn("LLM identification failed", "path", filePath, "error", identErr)
 				movie = &metadata.Movie{CanonicalTitle: title, Year: year}

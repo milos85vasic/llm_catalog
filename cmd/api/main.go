@@ -65,7 +65,10 @@ func main() {
 	// Health
 	mux.HandleFunc("GET /health", srv.handleHealth)
 
-	addr := ":8080"
+	addr := os.Getenv("CATALOG_API_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
 	slog.Info("starting API server", "addr", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		slog.Error("server failed", "error", err)

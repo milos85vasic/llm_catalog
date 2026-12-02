@@ -53,6 +53,8 @@ scanner:
   root_division_depth: 3
   skip_unchanged: true
   hash_algorithm: "sha256"
+  # Fast scan: skip content hash, use path+size+mtime only (much faster over SMB)
+  fast_scan: true
   video_extensions:
     - ".mkv"
     - ".mp4"

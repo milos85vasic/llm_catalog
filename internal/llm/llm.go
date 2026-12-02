@@ -34,13 +34,15 @@ type ProviderConfig struct {
 }
 
 // ExecutionConfig controls LLM invocation behavior.
+// Pointer fields distinguish "not set in YAML" (nil → apply default)
+// from "explicitly set to zero" (0 → respect the zero value).
 type ExecutionConfig struct {
-	Sequential                bool `yaml:"sequential"`
-	MaxConcurrent             int  `yaml:"max_concurrent"`
-	TimeoutSeconds            int  `yaml:"timeout_seconds"`
-	MaxRetries                int  `yaml:"max_retries"`
-	FallbackBelowQualityScore int  `yaml:"fallback_below_quality_score"`
-	OnlyOnAmbiguous           bool `yaml:"only_on_ambiguous"`
+	Sequential                bool   `yaml:"sequential"`
+	MaxConcurrent             int    `yaml:"max_concurrent"`
+	TimeoutSeconds            *int   `yaml:"timeout_seconds"`
+	MaxRetries                *int   `yaml:"max_retries"`
+	FallbackBelowQualityScore int    `yaml:"fallback_below_quality_score"`
+	OnlyOnAmbiguous           bool   `yaml:"only_on_ambiguous"`
 }
 
 // LoadLLMConfig reads llm.yaml.
@@ -66,11 +68,13 @@ func (c *LLMConfig) validate() error {
 	if len(c.Providers) == 0 {
 		return fmt.Errorf("llm config must define at least one provider")
 	}
-	if c.Execution.TimeoutSeconds <= 0 {
-		c.Execution.TimeoutSeconds = 60
+	if c.Execution.TimeoutSeconds == nil {
+		c.Execution.TimeoutSeconds = new(int)
+		*c.Execution.TimeoutSeconds = 60
 	}
-	if c.Execution.MaxRetries <= 0 {
-		c.Execution.MaxRetries = 2
+	if c.Execution.MaxRetries == nil {
+		c.Execution.MaxRetries = new(int)
+		*c.Execution.MaxRetries = 2
 	}
 	return nil
 }
@@ -105,7 +109,7 @@ type Client struct {
 func NewClient(cfg *LLMConfig) *Client {
 	return &Client{
 		cfg:  cfg,
-		http: &http.Client{Timeout: time.Duration(cfg.Execution.TimeoutSeconds) * time.Second},
+		http: &http.Client{Timeout: time.Duration(*cfg.Execution.TimeoutSeconds) * time.Second},
 	}
 }
 
@@ -264,8 +268,9 @@ func (c *Client) postJSON(p ProviderConfig, path string, body interface{}, parse
 		req.Header.Set("Authorization", "Bearer "+p.APIKey)
 	}
 
+	maxRetries := *c.cfg.Execution.MaxRetries
 	var lastErr error
-	for attempt := 0; attempt <= c.cfg.Execution.MaxRetries; attempt++ {
+	for attempt := 0; attempt <= maxRetries; attempt++ {
 		resp, err := c.http.Do(req)
 		if err != nil {
 			lastErr = err
@@ -289,7 +294,7 @@ func (c *Client) postJSON(p ProviderConfig, path string, body interface{}, parse
 		return parse(b)
 	}
 
-	return nil, fmt.Errorf("request failed after %d retries: %w", c.cfg.Execution.MaxRetries, lastErr)
+	return nil, fmt.Errorf("request failed after %d retries: %w", maxRetries, lastErr)
 }
 
 func parseIdentification(content string) (*IdentificationResult, error) {

@@ -51,6 +51,7 @@ type Scanner struct {
 	RootDivisionDepth           int      `yaml:"root_division_depth"`
 	SkipUnchanged               bool     `yaml:"skip_unchanged"`
 	HashAlgorithm               string   `yaml:"hash_algorithm"`
+	FastScan                    bool     `yaml:"fast_scan"`
 	VideoExtensions             []string `yaml:"video_extensions"`
 	SubtitleExtensions          []string `yaml:"subtitle_extensions"`
 	MetadataConfidenceThreshold float64  `yaml:"metadata_confidence_threshold"`

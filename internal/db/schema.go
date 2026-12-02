@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS scan_state (
     directory_path TEXT NOT NULL,
     file_path TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
-    scanned_at TEXT NOT NULL
+    scanned_at TEXT NOT NULL,
+    UNIQUE(directory_path, file_path)
 );
 
 CREATE TABLE IF NOT EXISTS scan_logs (

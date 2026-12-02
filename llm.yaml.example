@@ -65,9 +65,9 @@ execution:
   # Max concurrent LLM requests (only when sequential = false)
   max_concurrent: 1
   # Timeout per request in seconds
-  timeout_seconds: 60
+  timeout_seconds: 8
   # Max retries per provider before moving to next fallback
-  max_retries: 2
+  max_retries: 0
   # Fallback when quality score is below this threshold
   fallback_below_quality_score: 60
   # Only invoke LLM for ambiguous content (deterministic detection failed)
