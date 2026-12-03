@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -80,11 +81,20 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 		m, err := e.enrichWithTMDB(ctx, title, year)
 		if err != nil {
 			lastErr = err
-			// Record failure in provider state
-			if perr := e.psm.UpdateProviderStateAfterFailure("tmdb", extractErrorCode(err), err.Error()); perr != nil {
-				e.logger.Warn("failed to record TMDB provider state", "error", perr)
+			if isNotFound(err) {
+				// The provider answered correctly and simply has no match. Treat
+				// it as a healthy response so an obscure title cannot cool the
+				// provider down and blank enrichment for other films.
+				if perr := e.psm.UpdateProviderStateAfterSuccess("tmdb"); perr != nil {
+					e.logger.Warn("failed to record TMDB provider state", "error", perr)
+				}
+				e.logger.Warn("TMDB has no match", "title", title, "year", year)
+			} else {
+				if perr := e.psm.UpdateProviderStateAfterFailure("tmdb", extractErrorCode(err), err.Error()); perr != nil {
+					e.logger.Warn("failed to record TMDB provider state", "error", perr)
+				}
+				e.logger.Warn("TMDB enrichment failed", "title", title, "year", year, "error", err)
 			}
-			e.logger.Warn("TMDB enrichment failed", "title", title, "year", year, "error", err)
 		} else if m != nil {
 			// Record success
 			if perr := e.psm.UpdateProviderStateAfterSuccess("tmdb"); perr != nil {
@@ -189,10 +199,18 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 		m, err = e.enrichWithOMDB(ctx, m, title, year)
 		if err != nil {
 			lastErr = err
-			if perr := e.psm.UpdateProviderStateAfterFailure("omdb", extractErrorCode(err), err.Error()); perr != nil {
-				e.logger.Warn("failed to record OMDB provider state", "error", perr)
+			if isNotFound(err) {
+				// OMDB answered correctly with no match: healthy, not a failure.
+				if perr := e.psm.UpdateProviderStateAfterSuccess("omdb"); perr != nil {
+					e.logger.Warn("failed to record OMDB provider state", "error", perr)
+				}
+				e.logger.Warn("OMDB has no match", "title", title, "year", year)
+			} else {
+				if perr := e.psm.UpdateProviderStateAfterFailure("omdb", extractErrorCode(err), err.Error()); perr != nil {
+					e.logger.Warn("failed to record OMDB provider state", "error", perr)
+				}
+				e.logger.Warn("OMDB enrichment failed", "error", err)
 			}
-			e.logger.Warn("OMDB enrichment failed", "error", err)
 		} else if m != nil {
 			if e.validateMovie(m) {
 				if perr := e.psm.UpdateProviderStateAfterSuccess("omdb"); perr != nil {
@@ -241,6 +259,19 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 	return nil, fmt.Errorf("all enrichment failed for %q (%q): %w", title, year, lastErr)
 }
 
+// errNotFound marks "the provider answered correctly but has no match".
+//
+// This is a normal outcome for obscure titles and must NOT be recorded as a
+// provider failure: doing so burned through consecutive_failures, tripped the
+// health cooldown, and then silently skipped the provider for unrelated titles
+// for the rest of the scan.
+var errNotFound = errors.New("not found")
+
+// isNotFound reports whether err represents a legitimate "no match" answer.
+func isNotFound(err error) bool {
+	return errors.Is(err, errNotFound)
+}
+
 func (e *Enricher) enrichWithTMDB(ctx context.Context, title, year string) (*Movie, error) {
 	// Search
 	searchResp, err := e.tmdb.SearchMovie(ctx, title, year)
@@ -248,13 +279,13 @@ func (e *Enricher) enrichWithTMDB(ctx context.Context, title, year string) (*Mov
 		return nil, err
 	}
 	if searchResp == nil || len(searchResp.Results) == 0 {
-		return nil, fmt.Errorf("no TMDB results")
+		return nil, fmt.Errorf("%w: no TMDB results", errNotFound)
 	}
 
 	// Disambiguate if multiple results
 	tmdbID := e.disambiguateTMDBResults(searchResp.Results, title, year)
 	if tmdbID == 0 {
-		return nil, fmt.Errorf("could not disambiguate")
+		return nil, fmt.Errorf("%w: could not disambiguate TMDB results", errNotFound)
 	}
 
 	// Get full details

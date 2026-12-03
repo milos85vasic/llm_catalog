@@ -144,7 +144,7 @@ func (o *OMDBClient) searchByTitleWithKey(ctx context.Context, apiKey, title, ye
 	}
 
 	if result.Response == "False" {
-		return nil, fmt.Errorf("omdb: %s", result.Error)
+		return nil, omdbStatusError(result.Error)
 	}
 
 	return &result, nil
@@ -204,7 +204,7 @@ func (o *OMDBClient) searchByIMDBIDWithKey(ctx context.Context, apiKey, imdbID s
 	}
 
 	if result.Response == "False" {
-		return nil, fmt.Errorf("omdb: %s", result.Error)
+		return nil, omdbStatusError(result.Error)
 	}
 
 	return &result, nil
@@ -290,4 +290,21 @@ func (o *OMDBResponse) ToMovie() *Movie {
 	}
 
 	return m
+}
+
+// omdbStatusError classifies OMDB's Response="False" payloads.
+//
+// Only a genuine miss is reported as errNotFound. Anything else - notably
+// "Invalid API key!" - stays a real provider failure so key rotation and the
+// health cooldown still do their job instead of being masked as "no match".
+func omdbStatusError(message string) error {
+	lower := strings.ToLower(message)
+	switch {
+	case strings.Contains(lower, "not found"):
+		return fmt.Errorf("%w: omdb: %s", errNotFound, message)
+	case strings.Contains(lower, "incorrect imdb id"):
+		return fmt.Errorf("%w: omdb: %s", errNotFound, message)
+	default:
+		return fmt.Errorf("omdb: %s", message)
+	}
 }
