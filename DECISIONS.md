@@ -606,3 +606,61 @@ documents `./bin/api` as the gin server — same filename, different program. Re
 costs seconds and removes the entire class of doubt.
 
 **Date**: 2026-12-03
+
+## 49. Expensive LLM models are refused by default, not merely discouraged
+
+**Decision**: an enabled provider whose model belongs to a heavy or reasoning family
+(`deepseek-reasoner`, `gpt-4`, `gpt-5`, `o1`, `o3`, `opus`, `sonnet`, `*-pro`) is rejected at
+startup. Opting in requires `allow_expensive_models: true` in the LLM config or
+`CATALOG_ALLOW_EXPENSIVE_LLM=1`.
+
+**Rationale**: a wrong model name is an expensive mistake that looks like a working system — the
+pipeline keeps enriching films and the bill arrives later. A default has to survive somebody
+copying a configuration from a blog post, so the cheap model is the default and the expensive one
+must be asked for. The guard refuses rather than silently substituting a cheaper model, because
+quietly running a different model than the operator configured would make every quality comparison
+in the logs a lie.
+
+Unknown model names are allowed: this guards against the well-known expensive tiers, not an
+allowlist that would reject every new cheap model the day it ships. A *disabled* expensive provider
+is also allowed, since keeping one configured but switched off is doing the right thing.
+
+**Date**: 2026-12-04
+
+## 50. Submodules point at real remotes so a fresh clone works
+
+**Decision**: `submodules/constitution` uses its Codeberg upstream and `submodules/simkl-service`
+uses a GitHub remote (private). Both previously used local filesystem paths.
+
+**Rationale**: a local path makes a submodule unclonable everywhere except this machine, which
+defeats the point of recording it. Verified by cloning the parent with
+`--recurse-submodules` and confirming both pins resolved from those remotes.
+
+Known fragility, recorded rather than hidden: the pinned constitution commit lives on an upstream
+branch rather than on its main, so if that branch is deleted the pin breaks. Repointing it at a
+commit on main would remove that risk.
+
+**Date**: 2026-12-04
+
+## 51. The README logo is verified by measurement, not by looking
+
+**Decision**: `logo/logo.png` (source) is accompanied by `logo/logo-transparent.png` (trimmed,
+alpha) and `logo/logo-readme.png` (160×220, alpha). `scripts/verify-logo.py` checks the asset, the
+markup and the rendered result, and runs as a CI stage.
+
+**Rationale**: assets rot quietly — a re-encode drops the alpha channel, a resize changes the
+aspect ratio, a rename breaks the link — and none of that fails a test. The checks assert that the
+corners are genuinely transparent, that the declared `width`/`height` equal the real pixel
+dimensions (a mismatch is exactly what produces blur or stretching), that the file the README
+names exists, that the logo sits below the badges, and that the drawn content stays inside its box
+with live margins and is centred.
+
+Transparency was produced by flood-filling from the four corners rather than mapping white
+globally, so white *inside* the artwork — the clapperboard face — survives.
+
+**Environmental limit, stated plainly**: no browser can render here. Snap-confined Chromium aborts
+before painting (`Failed to create socket directory`) and headless Firefox fails as well, so the
+render stage composes the layout deterministically with Pillow and says so in its output. The
+composite asserts the same properties against pixel data; it is a real check, not a skipped one.
+
+**Date**: 2026-12-04

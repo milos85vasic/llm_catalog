@@ -20,6 +20,11 @@ import (
 type LLMConfig struct {
 	Providers []ProviderConfig `yaml:"providers"`
 	Execution ExecutionConfig  `yaml:"execution"`
+	// AllowExpensiveModels unlocks heavy/reasoning models, which are refused by default.
+	// See models.go: the guard exists so a misconfigured model name cannot quietly become a
+	// large bill, and an operator who needs a heavier model says so here (or through
+	// CATALOG_ALLOW_EXPENSIVE_LLM).
+	AllowExpensiveModels bool `yaml:"allow_expensive_models"`
 }
 
 // ProviderConfig is a single LLM provider in the chain.
@@ -78,7 +83,7 @@ func (c *LLMConfig) validate() error {
 		c.Execution.MaxRetries = new(int)
 		*c.Execution.MaxRetries = 2
 	}
-	return nil
+	return validateModelSpend(c)
 }
 
 // EnabledProviders returns providers sorted by quality score (highest first).

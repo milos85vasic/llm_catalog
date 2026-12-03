@@ -98,3 +98,7 @@ vendor/
 
 # Agent session scratch (todo files, journals) - never part of the project.
 .pi/todos/
+
+# Python bytecode from the verification scripts - generated, never versioned.
+__pycache__/
+*.pyc

@@ -118,12 +118,21 @@ remove_db() {
 run_scan() {
     local timeout_sec="${1:-300}"
     log "Running catalog scan (timeout=${timeout_sec}s)..."
-    # The timeout is deliberate: a full library scan is open-ended, so the suite
-    # bounds it and then asserts on what was catalogued. `timeout` returns 124
-    # when the cap is hit, which is an expected outcome here, not a test failure.
+    # The timeout is deliberate: a full library scan is open-ended, so the suite bounds it and
+    # then asserts on what was catalogued. `timeout` returns 124 when the cap is hit, which is an
+    # expected outcome here, not a test failure.
+    #
+    # `-k 15` is not decoration. A plain `timeout` only sends SIGTERM, and this scanner answers
+    # SIGTERM with a *graceful* drain of in-flight ffmpeg and LLM work, which has no upper bound:
+    # a run that had a 300s cap was still cataloguing twelve minutes later. SIGKILL after 15s
+    # makes the cap a cap.
+    #
+    # Writing straight to the log instead of piping through `tee` removes a second unbounded
+    # wait: a child that inherited stdout keeps the pipe open after the parent dies, so `tee`
+    # blocks and the suite hangs even though the scan is over.
     set +e
-    timeout "$timeout_sec" "$BINARY" scan 2>&1 | tee -a "$TEST_LOG"
-    local rc=${PIPESTATUS[0]}
+    timeout --foreground -k 15 "$timeout_sec" "$BINARY" scan >>"$TEST_LOG" 2>&1
+    local rc=$?
     set -e
     if [ "$rc" -eq 124 ]; then
         log "Scan hit the ${timeout_sec}s cap (expected for a large library)"

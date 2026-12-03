@@ -16,6 +16,17 @@
 #   - If a provider returns confidence below fallback_below_quality_score/100,
 #     the next provider is tried.
 #
+# COST GUARD (internal/llm/models.go)
+#   Only light, fast models are used by default. An enabled provider whose model belongs to a
+#   heavy or reasoning family (deepseek-reasoner, gpt-4, gpt-5, o1, o3, opus, sonnet, *-pro) is
+#   REFUSED at startup rather than silently downgraded, because running a different model than
+#   the one configured would make every quality comparison in the logs a lie.
+#
+#   To use one deliberately, either set allow_expensive_models: true below, or export
+#   CATALOG_ALLOW_EXPENSIVE_LLM=1. Setting it per deployment is fine; the point is
+#   that it can never happen by accident from a copied config.
+allow_expensive_models: false
+
 # DeepSeek is the primary provider. Its API is OpenAI-compatible, so it is
 # declared with type: "openai" and the DeepSeek base_url. The client also
 # accepts a dedicated type: "deepseek", which posts to the same

@@ -18,7 +18,7 @@
 #               is reported as SKIP, never as PASS.
 #   --only NAME Run only the named stage(s) instead of all of them. Accepts a
 #               comma-separated list or repeated --only. Valid names: fmt, build,
-#               vet, test, api-contract, python-provider, shellcheck, phase1. Used by the
+#               vet, test, api-contract, python-provider, logo, shellcheck, phase1. Used by the
 #               Makefile so every entry point shares this file's cache/temp
 #               redirection.
 #   --verbose   Echo each command before running it and print the Go environment
@@ -69,7 +69,7 @@ VERBOSE=0
 ONLY_STAGES=()
 
 # Every stage this script knows about, in the order they run by default.
-readonly ALL_STAGES="fmt build vet test api-contract python-provider shellcheck phase1"
+readonly ALL_STAGES="fmt build vet test api-contract python-provider logo shellcheck phase1"
 
 usage() {
 	# Print the header comment block up to the first horizontal rule, stripping
@@ -349,6 +349,35 @@ stage_api_contract() {
 	return 0
 }
 
+# The README logo is an asset, and assets rot quietly: a re-encode drops the alpha channel, a
+# resize changes the aspect ratio, a rename breaks the link. This stage measures it instead of
+# trusting it.
+stage_logo() {
+	local rc=$ST_PASS
+	stage_begin "readme logo"
+
+	if ! command -v python3 >/dev/null 2>&1; then
+		printf 'python3 is not on PATH, so the logo could NOT be verified.\n'
+		stage_end 1
+		return 0
+	fi
+	if ! python3 -c 'import PIL' >/dev/null 2>&1; then
+		printf 'Pillow (python3-pil) is not installed, so the logo could NOT be verified.\n'
+		printf 'This SKIPs rather than failing: the image checks are deterministic and cheap, but the\n'
+		printf 'dependency is not required to build or run the catalogue. Install python3-pil to run it.\n'
+		stage_end 0
+		SKIPPED_STAGES+=("readme logo")
+		ANY_SKIPPED=1
+		return 0
+	fi
+
+	trace_cmd "python3 scripts/verify-logo.py"
+	python3 scripts/verify-logo.py || rc=$?
+
+	stage_end "$rc"
+	return 0
+}
+
 stage_shellcheck() {
 	local rc=$ST_PASS
 	local -a targets=()
@@ -416,6 +445,7 @@ run_stage_by_name() {
 		test) stage_test ;;
 		api-contract) stage_api_contract ;;
 		python-provider) stage_python_provider ;;
+		logo) stage_logo ;;
 		shellcheck) stage_shellcheck ;;
 		phase1) stage_phase1 ;;
 		*) die_usage "unknown stage: $1" ;;

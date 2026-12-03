@@ -1,5 +1,17 @@
 # LLM Movie Catalog Utility
 
+<p>
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a>
+  <img alt="Go 1.26" src="https://img.shields.io/badge/Go-1.26-00ADD8.svg">
+  <img alt="CI: local only" src="https://img.shields.io/badge/CI-local%20only-informational.svg">
+</p>
+
+<p align="center">
+  <a href="logo/logo-transparent.png">
+    <img src="logo/logo-readme.png" alt="LLM Movie Catalog" width="160" height="220">
+  </a>
+</p>
+
 A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans SMB movie libraries, analyses every video with ffprobe over a loopback HTTP server, detects movies, enriches metadata via TMDB and OMDB, generates locally rendered covers and thumbnails, and persists to SQLite. Fanart.tv, Watchmode and Trakt are integrated as additive merges and contributed data at the last live scan; Simkl is blocked on a credential, not on code (see [docs/providers/simkl.md](docs/providers/simkl.md)). LLM (DeepSeek first) is used only for ambiguous content via a strictly sequential, quality-ordered provider chain.
 
 Providers are also expressed as registered objects behind a contract package (`pkg/provider`), inspectable and switchable over the HTTP API, and the whole API has a typed Go client (`pkg/sdk`). See [Provider Architecture and SDK](#provider-architecture-and-sdk).

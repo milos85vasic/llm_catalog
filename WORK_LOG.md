@@ -600,3 +600,52 @@ than by re-running the whole suite.
 ### Final state
 Local CI: 8 stages PASS (phase1 is opt-in and reported SKIP). Contract tests 20 top-level with 73
 sub-cases. Tree clean; catalogue integrity unchanged.
+
+---
+
+## Final cycle: cost guard, cloneable submodules, and the README logo
+
+### Expensive LLM models are refused by default
+`internal/llm/models.go` adds a spend guard: an enabled provider using a heavy or reasoning model
+(`deepseek-reasoner`, `gpt-4`, `gpt-5`, `o1`, `o3`, `opus`, `sonnet`, `*-pro`) is rejected at
+startup, with the two ways to opt in named in the error. `deepseek-chat` remains the default and
+passes. Unknown model names are allowed, so a newly released cheap model is not blocked; a disabled
+expensive provider is allowed, because keeping one configured but switched off is sensible.
+
+Seven tests pin both directions, including that `CATALOG_ALLOW_EXPENSIVE_LLM` values meaning "no"
+(`""`, `0`, `false`, `no`) do not unlock anything.
+
+### Submodules now clone
+Both submodules pointed at local filesystem paths, so a clone anywhere else could not resolve them.
+`simkl-service` was pushed to a private GitHub repository (two of its commits existed only inside
+this checkout — the parent had been referencing a commit its origin did not have), and
+`constitution` now uses its Codeberg upstream. Verified by actually cloning the parent with
+`--recurse-submodules`: both pins resolved from their remotes, including constitution's nested
+submodules. Recorded caveat: the pinned constitution commit lives on an upstream branch rather than
+main, so that pin is only as durable as the branch.
+
+### README logo, verified by measurement
+Added `logo/logo-transparent.png` (trimmed, alpha) and `logo/logo-readme.png` (160×220, alpha) from
+the supplied 2048² source, plus three accurate badges and the logo beneath them. The background was
+removed by flooding from the four corners rather than mapping white globally, so the white
+clapperboard face inside the artwork survives.
+
+`scripts/verify-logo.py` runs as a CI stage and makes 25 deterministic assertions: real alpha
+channels, transparent corners, content coverage, aspect ratio preserved through the resize, the
+declared 160×220 matching the actual pixels, the referenced file existing, the logo sitting below
+the badges, and the drawn content staying inside its box with live margins and centred — checked on
+both a dark and a light background.
+
+Honest limit: no browser can render here. Snap-confined Chromium aborts before painting ("Failed to
+create socket directory") and headless Firefox fails too, so the render stage composes the layout
+deterministically with Pillow and says which mode it used. The composite asserts the same
+properties against pixels rather than against a picture of them. I also inspected the resulting
+banner images directly on both backgrounds.
+
+### Also fixed
+The phase-1 suite's scan cap did not bound anything: `timeout` sent SIGTERM, the scanner drained
+gracefully without limit, and `| tee` waited on children that still held stdout. It now uses
+`-k 15` for a hard kill and writes straight to the log.
+
+### Verification
+Local CI: 9 stages PASS (phase1 remains opt-in). Tree clean.
