@@ -82,11 +82,12 @@ A full live scan was run against both SMB endpoints with an empty database:
 | Metric | Result |
 |---|---|
 | Endpoints scanned | 2 (`synology-home`, `synology-office`) |
-| Movies catalogued | 854 |
+| Movies catalogued | 847 |
 | Versions | 874 |
 | Subtitles | 349 |
 | Scan states | 874 |
 | Cover assets | ~200 (TMDB poster downloads) |
+| Movies with TMDB enrichment | 481 (57%) |
 | Scan duration | ~8 hours |
 | Errors | None (all retries handled gracefully) |
 
