@@ -245,3 +245,99 @@ func TestOpen_AppliesPragmasToEveryConnection(t *testing.T) {
 		}
 	}
 }
+
+// TestDeleteOrphanMovies proves that a movie left behind by an interrupted run
+// (movie committed, version never inserted) is reclaimed, while movies that do
+// have versions are untouched.
+func TestDeleteOrphanMovies(t *testing.T) {
+	database, err := Open(filepath.Join(t.TempDir(), "orphans.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+	if err := Migrate(database); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	// A complete movie: row + version.
+	tx, err := database.Begin()
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	completeID, err := UpsertMovieTx(tx, MovieRow{CanonicalTitle: "The Gate", Year: 1987})
+	if err != nil {
+		t.Fatalf("UpsertMovieTx complete: %v", err)
+	}
+	if _, err := InsertVersionTx(tx, VersionRow{
+		MovieID:          completeID,
+		EndpointID:       "synology-home",
+		DirectoryPath:    "/Филмови/Страни/The Gate",
+		FilePath:         "/Филмови/Страни/The Gate/movie.mp4",
+		RemoteURL:        "smb://host/share/movie.mp4",
+		Quality:          "1080p",
+		Fingerprint:      "fp-complete",
+		ProcessingStatus: "complete",
+	}); err != nil {
+		t.Fatalf("InsertVersionTx: %v", err)
+	}
+
+	// An interrupted movie: row committed, version never inserted.
+	orphanID, err := UpsertMovieTx(tx, MovieRow{CanonicalTitle: "Interrupted Film", Year: 2024})
+	if err != nil {
+		t.Fatalf("UpsertMovieTx orphan: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	removed, err := DeleteOrphanMovies(database)
+	if err != nil {
+		t.Fatalf("DeleteOrphanMovies: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("removed = %d, want 1", removed)
+	}
+
+	var survivors int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM movies`).Scan(&survivors); err != nil {
+		t.Fatalf("count movies: %v", err)
+	}
+	if survivors != 1 {
+		t.Errorf("surviving movies = %d, want 1", survivors)
+	}
+
+	var stillThere int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM movies WHERE id = ?`, orphanID).Scan(&stillThere); err != nil {
+		t.Fatalf("query orphan: %v", err)
+	}
+	if stillThere != 0 {
+		t.Error("orphan movie was not removed")
+	}
+
+	var kept int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM movies WHERE id = ?`, completeID).Scan(&kept); err != nil {
+		t.Fatalf("query complete movie: %v", err)
+	}
+	if kept != 1 {
+		t.Error("movie with a version was wrongly deleted")
+	}
+}
+
+func TestDeleteOrphanMovies_NoOrphans(t *testing.T) {
+	database, err := Open(filepath.Join(t.TempDir(), "noorphans.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+	if err := Migrate(database); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	removed, err := DeleteOrphanMovies(database)
+	if err != nil {
+		t.Fatalf("DeleteOrphanMovies on empty DB: %v", err)
+	}
+	if removed != 0 {
+		t.Errorf("removed = %d, want 0", removed)
+	}
+}

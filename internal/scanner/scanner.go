@@ -82,6 +82,15 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 		return fmt.Errorf("ensure asset dirs: %w", err)
 	}
 
+	// Reclaim movies left behind by an interrupted run: a scan killed between
+	// the movie transaction and the version transaction leaves a movie with no
+	// version, which nothing can reference and which would otherwise linger.
+	if removed, err := db.DeleteOrphanMovies(s.database); err != nil {
+		slog.Warn("orphan movie reconciliation failed", "error", err)
+	} else if removed > 0 {
+		slog.Info("reclaimed movies left by an interrupted run", "count", removed)
+	}
+
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(s.cfg.Endpoints))
 

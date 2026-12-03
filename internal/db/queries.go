@@ -542,6 +542,28 @@ func IncrementTotalVersions(database *sql.DB, movieID int64) error {
 	return nil
 }
 
+// DeleteOrphanMovies removes movies that have no versions at all.
+//
+// Movie creation and version insertion happen in two short transactions so that
+// asset generation does not hold the SQLite write lock. A hard interruption
+// between them (timeout, SIGTERM) can therefore leave a movie row with no
+// version and no assets. Nothing can reference such a row: assets and subtitles
+// both reference a version. Removing them keeps "versions >= movies" true and
+// lets the next scan re-create them cleanly.
+func DeleteOrphanMovies(database *sql.DB) (int64, error) {
+	res, err := database.Exec(`
+		DELETE FROM movies
+		WHERE id NOT IN (SELECT DISTINCT movie_id FROM movie_versions)`)
+	if err != nil {
+		return 0, fmt.Errorf("delete orphan movies: %w", err)
+	}
+	removed, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count orphan movies: %w", err)
+	}
+	return removed, nil
+}
+
 // RefreshTotalVersionsTx recomputes movies.total_versions from the version table.
 //
 // A counter incremented on every upsert drifts as soon as a file is re-processed,
