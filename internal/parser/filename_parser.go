@@ -128,6 +128,7 @@ var metadataTokens = map[string]bool{
 	"GROUP": true, "GRP": true,
 	"YTS": true, "YIFY": true, "AG": true, "MX": true, "LT": true, "AM": true,
 	"GALAXYRG": true, "EVOLVE": true, "SPARKS": true, "NTB": true, "NTG": true,
+	"GOPI": true, "SAHI": true,
 	"DEFLATE": true, "EPSILON": true, "FRAMESTOR": true, "QMAN": true,
 	"TAYTO": true, "CTRLHD": true, "DON": true, "HI10": true, "UHDBITS": true,
 	"PART": true, "1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
@@ -147,6 +148,7 @@ var metadataPatterns = []*regexp.Regexp{
 var releaseGroups = map[string]bool{
 	"YTS": true, "YIFY": true, "YTS.AG": true, "YTS.MX": true, "YTS.LT": true, "YTS.AM": true,
 	"AG": true, "MX": true, "LT": true, "AM": true,
+	"GOPI": true, "SAHI": true,
 	"GALAXYRG": true, "EVOLVE": true, "EVO": true, "SPARKS": true, "NTB": true, "NTG": true,
 	"DEFLATE": true, "EPSILON": true, "FRAMESTOR": true, "QMAN": true,
 	"TAYTO": true, "CTRLHD": true, "DON": true, "HI10": true, "UHDBITS": true,

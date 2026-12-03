@@ -53,8 +53,8 @@ type VersionInfo struct {
 	OverallBitrate    int64   `json:"overall_bitrate"`
 	DurationSeconds   float64 `json:"duration_seconds"`
 	Fingerprint       string  `json:"fingerprint"`
-	ProcessingStatus  string   `json:"processing_status"`
-	AnalyzedAt        *string  `json:"analyzed_at"`
+	ProcessingStatus  string  `json:"processing_status"`
+	AnalyzedAt        *string `json:"analyzed_at"`
 }
 
 // StreamInfo represents a stream in responses.
