@@ -32,6 +32,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 )
 
 // RegisterDefaults registers every built-in provider into dst at the priority, enabled
@@ -205,6 +206,31 @@ func providerInstances(ctx context.Context, reg *provider.Registry) (map[string]
 		}
 	}
 	return instances, nil
+}
+
+// ClearFailureState makes a provider eligible to be called again.
+//
+// This exists because the enrichment gate asks the persisted state whether a provider may be
+// called, and an auth failure blocks it for 24 hours. That is the right default - it stops a
+// misconfigured provider being hammered - but it created a trap: after fixing the credential
+// there was no way to retry short of waiting a day. The catalogue's Simkl provider sat
+// switched on but uncalled for exactly this reason.
+//
+// It works with the existing semantics instead of inventing new ones: it moves cooldown_until
+// into the past, which is the same condition the 24-hour auto-reset waits for. The next real
+// call decides the state, so nothing is claimed before it is known.
+func ClearFailureState(ctx context.Context, database *sql.DB, providerID string) error {
+	if database == nil {
+		return errors.New("providerruntime: clearing provider state needs a database")
+	}
+	psm := db.NewProviderStateManager(database)
+
+	return psm.MutateProviderState(providerID, func(ps *db.ProviderState) error {
+		ps.CooldownUntil = time.Now().UTC().Add(-time.Second)
+		ps.ConsecutiveFailures = 0
+		ps.RetryCount = 0
+		return nil
+	})
 }
 
 // HealthFromDatabase reports each provider's health from the state the enrichment pipeline

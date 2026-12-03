@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"llm-catalog/internal/config"
 	"llm-catalog/internal/db"
@@ -362,5 +363,50 @@ func TestStockStoreRoundTripKeepsPriorityOrder(t *testing.T) {
 	}
 	if views[0].ID != providers.ProviderLLM {
 		t.Fatalf("first listed provider = %q, want the re-prioritised %q", views[0].ID, providers.ProviderLLM)
+	}
+}
+
+// Clearing a provider's failure state must actually move the cooldown into the past: that is
+// the condition the 24-hour auto-reset waits for, so the next call is allowed and the next
+// real result decides the state. Without this an operator who fixes a credential cannot retry.
+func TestClearFailureState_MakesProviderReadyAgain(t *testing.T) {
+	database := newTestDatabase(t)
+	psm := db.NewProviderStateManager(database)
+
+	if err := psm.InsertProviderState(&db.ProviderState{
+		ProviderName:        "simkl",
+		State:               db.ProviderStateAuthFailed,
+		CooldownUntil:       time.Now().UTC().Add(24 * time.Hour),
+		ConsecutiveFailures: 3,
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	ready, err := psm.IsProviderReady("simkl")
+	if err != nil {
+		t.Fatalf("IsProviderReady: %v", err)
+	}
+	if ready {
+		t.Fatal("sanity: a provider in auth_failed with a future cooldown must not be ready")
+	}
+
+	if err := providerruntime.ClearFailureState(context.Background(), database, "simkl"); err != nil {
+		t.Fatalf("ClearFailureState: %v", err)
+	}
+
+	state, err := psm.GetProviderState("simkl")
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if !state.CooldownUntil.Before(time.Now().UTC()) {
+		t.Fatalf("cooldown_until = %s, want a time in the past", state.CooldownUntil)
+	}
+
+	ready, err = psm.IsProviderReady("simkl")
+	if err != nil {
+		t.Fatalf("IsProviderReady after clear: %v", err)
+	}
+	if !ready {
+		t.Fatal("provider must be ready again after clearing its failure state")
 	}
 }

@@ -238,6 +238,22 @@ type Config struct {
 
 // Load reads a YAML config file and populates the Config struct.
 // Missing files return an error; missing fields get zero values.
+// DefaultConfigPath is used when no override is given.
+const DefaultConfigPath = "config.yaml"
+
+// LoadDefault loads the configuration, honouring the CATALOG_CONFIG environment variable.
+//
+// The path is overridable because a second configuration is a normal need, not a special
+// case: running the service against a local stand-in for a third-party API must not mean
+// editing the production config and remembering to edit it back.
+func LoadDefault() (*Config, error) {
+	path := strings.TrimSpace(os.Getenv("CATALOG_CONFIG"))
+	if path == "" {
+		path = DefaultConfigPath
+	}
+	return Load(path)
+}
+
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

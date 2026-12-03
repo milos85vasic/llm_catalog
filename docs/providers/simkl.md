@@ -1,148 +1,135 @@
-# Simkl provider — status, deferral, and local boot
+# Simkl provider — status, deferral, and the local instance
 
-**Status: registered, disabled by default, deferred to a later stage.**
-Full integration against the live Simkl service is not claimed and is not being claimed
-until an operator supplies a real Simkl application key.
+**Integration status: registered, disabled by default, deferred to a later stage.**
+**Local instance status: implemented, built, running on demand.**
 
-## Why it is deferred
+Full integration against the live Simkl service is not claimed and is not being claimed until
+an operator supplies a real Simkl application key. What *is* delivered is a running local
+instance of the Simkl contract, so the deferred code path can be executed, configured and
+debugged today instead of rotting untested.
 
-The integration code is complete: it resolves a TMDB id to a Simkl id through
-`GET /redirect`, then fetches `GET /movies/{id}?extended=full`. It is not unverified
-code — it is exercised by tests against a local fixture (see below).
+## Why the integration is deferred
 
-What blocks it is a **credential**, not a code path. The live service answers:
+The client code is complete: it resolves a TMDB id to a Simkl id through `GET /redirect`,
+then fetches `GET /movies/{id}?extended=full`. What blocks it is a **credential**:
 
 ```json
 {"error":"client_id_failed","message":"Your client_id is wrong"}
 ```
 
-The configured `simkl.client_id` is byte-identical to the configured Trakt client id.
-Simkl and Trakt issue unrelated application keys; one cannot stand in for the other.
+The configured `simkl.client_id` is byte-identical to the configured Trakt client id. Simkl
+and Trakt issue unrelated application keys; one cannot stand in for the other.
 
-This is deliberately documented rather than hidden, because the honest failure is
-contained and cheap:
+This is contained and cheap: Simkl is registered disabled, so it is never called during a
+scan; enabling it without a valid key costs one rejection and a cooldown.
 
-- Simkl is registered **disabled by default** in the provider registry, and the enricher
-  consults that registry before each provider call, so a default scan never calls it.
-- Once an operator enables it, `provider_state` is the second gate: a rejected credential
-  parks Simkl in `auth_failed` for 24 hours after one call, so it costs nothing per scan
-  and cannot corrupt catalogue data.
-- The error text names `client_id_failed` and the setting to fix, and it is produced on
-  the *redirect* call — the first call made — rather than a bare `simkl status 412`
-  discovered later. (That was a real defect: the actionable message existed only on the
-  movie-fetch path, which a rejected credential never reaches.)
+## The local instance
 
-## What the operator must do for live use
+`submodules/simkl-service` is a git submodule containing a standalone Simkl-compatible HTTP
+service. It is a real service with its own repository, tests, dataset, Makefile and
+Dockerfile — not a test fixture bolted onto this one.
 
-1. Create an application at <https://simkl.com/settings/developer/>.
-2. Copy its **client id** (and secret, if the app uses one).
-3. Set them in the ignored config file — never in a tracked file:
+Why a submodule: it is independently versioned and independently useful, it can be cloned
+and run without this repository, and its history does not belong in this one. It follows the
+same convention as `submodules/constitution`.
 
-   ```yaml
-   simkl:
-     client_id: <your Simkl app client id>
-     client_secret: <your Simkl app client secret>
-     base_url: https://api.simkl.com
-     timeout_seconds: 15
-     rate_limit_per_second: 1
-   ```
+### Obtain, build, run
 
-4. Enable the provider (see *Enabling* below) and confirm it reports `healthy`.
+```bash
+git submodule update --init submodules/simkl-service
 
-Nothing in the codebase needs to change for this.
+cd submodules/simkl-service
+make build
+./bin/simkl-service -addr 127.0.0.1:19920 -data data/movies.json
+```
 
-## Local boot — exercising Simkl today
-
-The catalog ships a local fixture for exactly this situation:
-`tools/simklfixture` (handlers) and `cmd/devsimkl` (process).
-
-It serves the two endpoints the client calls:
+It serves:
 
 | Request | Response |
 |---|---|
-| `GET /redirect?to=simkl&tmdb=<id>&type=movie&client_id=…` | `301` with `Location: https://simkl.com/movies/<simklID>/<slug>` (the client reads the id from the path; it never follows the redirect) |
-| `GET /movies/<simklID>?client_id=…&extended=full` | `200` with a synthetic movie record |
-| `GET /healthz` | `200 {"status":"ok"}` |
+| `GET /healthz` | `200 {"status":"ok","service":"simkl-service","records":N}` |
+| `GET /redirect?to=simkl&tmdb=<id>&type=movie&client_id=…` | `301` with `Location: https://simkl.com/movies/<simklID>/<slug>`; `404` unknown; `400` bad parameters |
+| `GET /movies/<simklID>?client_id=…&extended=full` | `200` movie record; `[]` for an unknown id |
+| anything else | explicit `404` — never a plausible fabrication |
 
-A missing or literally invalid `client_id` is rejected with `401` and
-`{"error":"client_id_failed"}`, mirroring the live failure so the handling can be tested.
+Records are synthetic and self-identifying (`"fixture": true` plus an `overview` that says
+so), so nothing it produces can be mistaken for real metadata once it lands in a database.
 
-> **The records are synthetic and say so in their `overview` text.** The fixture is a
-> development aid. It is not a Simkl emulator, it does not contain real metadata, and a
-> production configuration must never point at it.
+### Configure the catalogue to use it
 
-### Option A — Docker
-
-```bash
-docker compose -f docker-compose.dev.yml --profile simkl-fixture up -d
-docker compose -f docker-compose.dev.yml --profile simkl-fixture ps    # wait for healthy
-```
-
-### Option B — directly
+Keep this separate from production, which points at `https://api.simkl.com`. The config path
+is selectable with `CATALOG_CONFIG`, so running against the local instance never means editing
+the production file and remembering to edit it back:
 
 ```bash
-go run ./cmd/devsimkl -addr 127.0.0.1:19920
-```
-
-### Point the catalog at it
-
-Use a **separate** config for local work so the production `config.yaml` keeps pointing at
-the real service:
-
-```yaml
+# config.simkl-local.yaml
 simkl:
-  client_id: local-fixture
-  client_secret: local-fixture
+  client_id: local-instance
+  client_secret: local-instance
   base_url: http://127.0.0.1:19920
   timeout_seconds: 5
   rate_limit_per_second: 100
 ```
 
-Then enable the provider:
-
 ```bash
-curl -X PATCH http://127.0.0.1:8080/api/v1/providers/simkl \
-     -H 'Content-Type: application/json' \
-     -d '{"enabled":true}'
+export CATALOG_CONFIG=/path/to/config.simkl-local.yaml
+
+./bin/catalog providers enable simkl      # switching on also clears any stale cooldown
+./bin/catalog providers probe simkl --tmdb 550
 ```
 
-`GET /api/v1/providers/simkl` then reports `enabled: true`. Its `health.state` is what the
-provider itself reports, so against the fixture you should see `healthy` after the first
-successful call; against the live service you will see `auth_failed` until a real Simkl app
-key is configured.
+`providers probe` is the check that matters: it isolates one provider and one call, so a
+broken base URL, a rejected credential, and an honest "no records" are three distinguishable
+outcomes instead of one silent skip in a scan log.
 
-Both binaries build the same registry and the enricher consults it before each provider
-call, so the next `./catalog-scan rescan` respects this switch without a restart. If you
-have not started the server, `./catalog-scan providers disable simkl` writes the same
-setting to `provider_settings`.
+Expected output against a running instance:
 
-> **Verified path today.** The fixture is proven by
-> `internal/metadata/simkl_fixture_test.go`, which drives the real `SimklClient` against
-> `tools/simklfixture` over `httptest`. The HTTP procedure above is the operator-facing
-> path; no live success against `api.simkl.com` is claimed.
-
-### Tear down
-
-```bash
-docker compose -f docker-compose.dev.yml --profile simkl-fixture down
-# and re-disable the provider so the next scan does not call a stopped fixture
-curl -X PATCH http://127.0.0.1:8080/api/v1/providers/simkl \
-     -H 'Content-Type: application/json' -d '{"enabled":false}'
+```
+provider  simkl (Simkl v2, source=builtin)
+enabled   true
+health    healthy
+result    no offers (a healthy no-match, not a failure)
 ```
 
-## How this is verified without the live service
+"No offers" is correct: Simkl's movie record carries metadata but no streaming offers, and
+this build does not call the offers surface. The adapter reports zero offers rather than
+inventing them, while still performing the lookup so a credential rejection surfaces as a
+failure rather than hiding behind an empty list.
 
-`internal/metadata/simkl_fixture_test.go` drives the **real** `SimklClient` — the same
-resolve-then-fetch code used in production — against the fixture:
+### Stop it
 
-- a known TMDB id resolves through the redirect and fetches a record;
-- an unknown id is a **healthy no-match** (`nil, nil`), not a provider failure;
-- a rejected credential returns an error naming `client_id_failed` and `simkl.client_id`.
+```bash
+pkill -f simkl-service            # or Ctrl-C in the foreground
+./bin/catalog providers disable simkl
+```
 
-That is the difference between "the code exists" and "the code is known to work".
+## The in-repo test double
 
-## What is not claimed
+`tools/simklfixture` (handlers) and `cmd/devsimkl` (process) remain, for a different job:
+fast, hermetic unit tests. `internal/metadata/simkl_fixture_test.go` drives the **real**
+`SimklClient` against it, so the client's resolve-then-fetch logic and its error
+classification are covered on every `go test` without needing a running service.
 
-- No live success against `api.simkl.com` is claimed or implied.
-- Simkl does not currently contribute data to the catalogue.
-- The fixture's data is synthetic and must never be used to populate a real library.
+| | `tools/simklfixture` | `submodules/simkl-service` |
+|---|---|---|
+| Purpose | unit-test double | runnable instance |
+| Started by | `httptest` in-process | its own process, its own port |
+| Configuration | none | flags, dataset file, credential checking |
+| Used by | `go test ./internal/metadata` | operators, live debugging, probes |
+
+## What is verified, and what is not
+
+Verified:
+- The real client resolves and fetches against the running instance — the service's request
+  log shows `GET /redirect?…tmdb=<id>` immediately followed by `GET /movies/<simklID>`.
+- `providers probe simkl` returns the instance's answer, and a healthy no-match is reported
+  as such rather than as a failure.
+- The fixture-backed tests pass on every run (`go test ./internal/metadata`).
+
+Not verified, and not claimed:
+- No request has been made to `api.simkl.com` with a valid key, so live behaviour is unproven.
+- Simkl does not currently contribute data to the catalogue, by design (see "no offers" above).
+- The dataset allows a probe, but a full-scan integration call was not directly observed:
+  the scanner does not re-enumerate a single file whose `scan_state` row is removed
+  (`rescan` reported no visit to that path). That is a scanner behaviour to investigate on
+  its own; it is recorded here rather than papered over.

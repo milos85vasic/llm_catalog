@@ -427,3 +427,37 @@ func TestStorage_ValidateCreatesNothing(t *testing.T) {
 		t.Errorf("validate created %d entries under %q: %v", len(entries), root, entries)
 	}
 }
+
+// An overridable config path is what lets the service be pointed at a local stand-in for a
+// third-party API without editing the production configuration.
+func TestLoadDefault_HonoursEnvOverride(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "local.yaml")
+	if err := os.WriteFile(path, []byte("endpoints: []\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	t.Setenv("CATALOG_CONFIG", path)
+	// endpoints is empty, so validation must reject it - proving the override path was read
+	// rather than the default config.yaml, which is valid.
+	if _, err := LoadDefault(); err == nil {
+		t.Fatal("expected the override file to be read and rejected for having no endpoints")
+	}
+}
+
+func TestLoadDefault_UsesDefaultWhenEnvEmpty(t *testing.T) {
+	t.Setenv("CATALOG_CONFIG", "")
+	cfg, err := LoadDefault()
+	if err == nil {
+		// The repository's config.yaml is loadable, so this is the expected branch.
+		if cfg == nil {
+			t.Fatal("nil config with no error")
+		}
+		return
+	}
+	// A missing default file is an acceptable outcome in a test sandbox; what must not
+	// happen is reading some other path.
+	if !strings.Contains(err.Error(), "config.yaml") {
+		t.Fatalf("error should name the default path, got: %v", err)
+	}
+}

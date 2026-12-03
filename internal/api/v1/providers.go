@@ -1,8 +1,10 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -51,11 +53,25 @@ type ProviderHealthInfo struct {
 // handed a different registry mid-request.
 type ProviderAPI struct {
 	registry *provider.Registry
+
+	// clearFailures, when set, is called after a provider is switched on. Enabling is an
+	// operator asserting "this should work now", so a stale cooldown from the failure they
+	// just fixed must not keep the provider uncalled for another day.
+	clearFailures func(ctx context.Context, providerID string) error
 }
 
 // NewProviderAPI returns the provider endpoints bound to registry.
 func NewProviderAPI(registry *provider.Registry) *ProviderAPI {
 	return &ProviderAPI{registry: registry}
+}
+
+// WithFailureReset installs the hook called when a provider is switched on.
+//
+// It is optional so the handler stays usable without a database (tests, read-only
+// deployments); when absent, enabling still works, it simply does not clear state.
+func (a *ProviderAPI) WithFailureReset(fn func(ctx context.Context, providerID string) error) *ProviderAPI {
+	a.clearFailures = fn
+	return a
 }
 
 // List handles GET /api/v1/providers.
@@ -142,6 +158,16 @@ func (a *ProviderAPI) Patch(c *gin.Context) {
 			}
 			respondInternalError(c, err)
 			return
+		}
+		// Switching a provider on means "try it now", so any cooldown left over from the
+		// failure the operator just fixed is cleared. Without this, a provider could sit
+		// enabled and never called for 24 hours, which looks exactly like a bug.
+		if *request.Enabled && a.clearFailures != nil {
+			if err := a.clearFailures(ctx, id); err != nil {
+				// Not fatal: the provider is enabled, and the next scan will report the real
+				// state anyway. Log it rather than failing a configuration change.
+				slog.Warn("could not clear provider failure state", "provider", id, "error", err)
+			}
 		}
 	}
 	if request.Priority != nil {

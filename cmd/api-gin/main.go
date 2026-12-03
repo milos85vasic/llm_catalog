@@ -22,7 +22,7 @@ import (
 )
 
 func main() {
-	cfg, err := config.Load("config.yaml")
+	cfg, err := config.LoadDefault()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
 		os.Exit(1)
@@ -65,7 +65,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "failed to load provider settings: %v\n", err)
 		os.Exit(1)
 	}
-	providerAPI := v1.NewProviderAPI(registry)
+	providerAPI := v1.NewProviderAPI(registry).
+		WithFailureReset(func(ctx context.Context, id string) error {
+			return providerruntime.ClearFailureState(ctx, database, id)
+		})
 
 	// Health check
 	router.GET("/health", func(c *gin.Context) {

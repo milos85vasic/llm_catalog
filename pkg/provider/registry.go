@@ -250,6 +250,22 @@ func (r *Registry) EnsureCapability(c Capability) error {
 	return &NoProviderError{Capability: c, Registered: r.Len(), Enabled: r.Len()}
 }
 
+// Lookup returns a provider implementation by id, whether or not it is enabled.
+//
+// ByCapability deliberately hides disabled providers so they are never called during a
+// scan. Administrative paths need the opposite: an operator asking "does this provider
+// work?" must be able to reach one that is switched off, which is the state every newly
+// added provider starts in.
+func (r *Registry) Lookup(id string) (Provider, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	e, ok := r.entries[id]
+	if !ok {
+		return nil, false
+	}
+	return e.provider, true
+}
+
 // SetEnabled turns a provider on or off and persists the choice.
 func (r *Registry) SetEnabled(ctx context.Context, id string, enabled bool) error {
 	return r.update(ctx, id, Setting{Enabled: &enabled})

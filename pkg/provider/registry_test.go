@@ -390,3 +390,28 @@ func must(t *testing.T, err error) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// Lookup must ignore enablement: administrative code asks "does this work?", which is a
+// different question from "may a scan call it?".
+func TestLookup_ReturnsDisabledProviders(t *testing.T) {
+	r := NewRegistry(nil)
+	must(t, r.Register(&searchOnly{id: "simkl"}, WithEnabled(false)))
+
+	p, ok := r.Lookup("simkl")
+	if !ok || p == nil {
+		t.Fatal("Lookup must return a disabled provider")
+	}
+	if p.Identity().ID != "simkl" {
+		t.Fatalf("Lookup returned %q", p.Identity().ID)
+	}
+	// ByCapability must still exclude it, so the scan never calls it.
+	for _, candidate := range r.ByCapability(CapSearch) {
+		if candidate.Identity().ID == "simkl" {
+			t.Fatal("ByCapability must not return a disabled provider")
+		}
+	}
+
+	if _, ok := r.Lookup("absent"); ok {
+		t.Fatal("Lookup must report an unknown id")
+	}
+}

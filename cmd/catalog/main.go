@@ -3,11 +3,8 @@ package main
 import (
 	"context"
 	"database/sql"
+	"flag"
 	"fmt"
-	"os"
-	"strconv"
-	"strings"
-
 	"llm-catalog/internal/assets"
 	"llm-catalog/internal/config"
 	"llm-catalog/internal/db"
@@ -17,6 +14,9 @@ import (
 	"llm-catalog/internal/providers"
 	"llm-catalog/internal/scanner"
 	"llm-catalog/pkg/provider"
+	"os"
+	"strconv"
+	"strings"
 )
 
 func main() {
@@ -103,8 +103,27 @@ func buildProviderRegistry(
 // The registry is the only thing the providers command asks about enablement. Printing a
 // second opinion computed from the config file would create a second source of truth for
 // a fact the database already holds.
+// clearFailureState clears a provider's persisted cooldown after it is switched on.
+//
+// It opens its own database handle because the enable path already owns one through
+// openProviderRegistry, which returns only the registry. Re-opening is cheap and keeps the
+// helper usable on its own.
+func clearFailureState(ctx context.Context, providerID string) error {
+	cfg, err := config.LoadDefault()
+	if err != nil {
+		return err
+	}
+	database, err := db.Open(cfg.Database.Path)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+
+	return providerruntime.ClearFailureState(ctx, database, providerID)
+}
+
 func openProviderRegistry(ctx context.Context) (*provider.Registry, func()) {
-	cfg, err := config.Load("config.yaml")
+	cfg, err := config.LoadDefault()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
 		os.Exit(1)
@@ -134,7 +153,7 @@ func openProviderRegistry(ctx context.Context) (*provider.Registry, func()) {
 }
 
 func runScan(rescanOnly bool) {
-	cfg, err := config.Load("config.yaml")
+	cfg, err := config.LoadDefault()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
 		os.Exit(1)
@@ -221,6 +240,8 @@ func runProviders() {
 		runProviderEnablement(args[1:], false)
 	case "priority":
 		runProviderPriority(args[1:])
+	case "probe":
+		runProviderProbe(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown providers subcommand %q\n\n", args[0])
 		printProvidersUsage()
@@ -292,6 +313,15 @@ func runProviderEnablement(args []string, enabled bool) {
 	if err := registry.SetEnabled(ctx, id, enabled); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to %s provider %q: %v\n", action, id, err)
 		os.Exit(1)
+	}
+
+	// Enabling asserts "this should work now", so a cooldown left over from the failure the
+	// operator just fixed must not keep the provider uncalled. The API does the same thing;
+	// the two paths must agree or an operator gets different behaviour from the same intent.
+	if enabled {
+		if err := clearFailureState(ctx, id); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: enabled %q but could not clear its failure state: %v\n", id, err)
+		}
 	}
 
 	view, found := registry.Get(ctx, id)
@@ -392,7 +422,7 @@ func healthSummary(health provider.Health) string {
 // runPaths prints the resolved storage locations so scripts and operators can
 // discover where the catalogue actually lives instead of guessing about defaults
 func runPaths() {
-	cfg, err := config.Load("config.yaml")
+	cfg, err := config.LoadDefault()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
 		os.Exit(1)
@@ -412,7 +442,7 @@ func runPaths() {
 }
 
 func runResetDB() {
-	cfg, err := config.Load("config.yaml")
+	cfg, err := config.LoadDefault()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
 		os.Exit(1)
@@ -433,7 +463,7 @@ func runResetDB() {
 }
 
 func runStatus() {
-	cfg, err := config.Load("config.yaml")
+	cfg, err := config.LoadDefault()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
 		os.Exit(1)
@@ -469,4 +499,162 @@ func runStatus() {
 	for _, ep := range cfg.Endpoints {
 		fmt.Printf("  - %s (%s): %s\n", ep.ID, ep.Type, ep.Root)
 	}
+}
+
+// runProviderProbe asks one provider to search, and prints exactly what came back.
+//
+// Why this exists: "is the provider working?" is otherwise answerable only by running a
+// full scan and inferring from the database, which conflates the provider with the scanner,
+// the fallback chain and the acceptance rules. A probe isolates one provider and one call,
+// so a broken base URL, a rejected credential, and a provider that answers nothing are three
+// distinguishable outcomes instead of one silent skip.
+//
+// It is read-only: it calls the provider and reports. Nothing is written to the catalogue.
+func runProviderProbe(args []string) {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: catalog providers probe <provider-id> [--tmdb N | --title T [--year Y]]")
+		os.Exit(1)
+	}
+	providerID := args[0]
+
+	fs := flag.NewFlagSet("providers probe", flag.ExitOnError)
+	tmdbID := fs.Int("tmdb", 0, "TMDB id to ask about")
+	title := fs.String("title", "", "title to search for")
+	year := fs.Int("year", 0, "release year to narrow the search")
+	if err := fs.Parse(args[1:]); err != nil {
+		os.Exit(1)
+	}
+	if *tmdbID <= 0 && strings.TrimSpace(*title) == "" {
+		fmt.Fprintln(os.Stderr, "probe needs --tmdb or --title")
+		os.Exit(1)
+	}
+
+	ctx := context.Background()
+	registry, closeDatabase := openProviderRegistry(ctx)
+	defer closeDatabase()
+
+	view, ok := registry.Get(ctx, providerID)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "unknown provider %q. Registered:", providerID)
+		for _, v := range registry.List(ctx) {
+			fmt.Fprintf(os.Stderr, " %s", v.ID)
+		}
+		fmt.Fprintln(os.Stderr)
+		os.Exit(1)
+	}
+
+	fmt.Printf("provider  %s (%s %s, source=%s)\n", view.ID, view.Name, view.Version, view.Source)
+	fmt.Printf("enabled   %t\n", view.Enabled)
+	fmt.Printf("health    %s", view.Health.State)
+	if view.Health.Reason != "" {
+		fmt.Printf(" — %s", view.Health.Reason)
+	}
+	fmt.Println()
+
+	if !view.Enabled {
+		// Still call it: an operator probing a provider wants to know whether it works before
+		// switching it on, and the health line above already says it is off.
+		fmt.Println("note      provider is disabled in configuration; probing it anyway")
+	}
+
+	// Resolve the implementation. Lookup ignores enablement on purpose: probing a provider
+	// that is switched off is the normal case, since every new provider starts that way.
+	impl, ok := registry.Lookup(providerID)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "provider %q is registered but has no implementation\n", providerID)
+		os.Exit(1)
+	}
+
+	ref := provider.Ref{TMDBID: *tmdbID, Title: strings.TrimSpace(*title), Year: *year}
+	query := provider.Query{TMDBID: *tmdbID, Title: strings.TrimSpace(*title), Year: *year}
+
+	// Dispatch by capability. Providers are not interchangeable: Simkl reports
+	// availability, Fanart supplies artwork, and asking any of them to "search" would report
+	// a capability gap that is not a fault.
+	switch typed := impl.(type) {
+	case provider.Searcher:
+		candidates, err := typed.Search(ctx, query)
+		if err != nil {
+			fmt.Printf("result    ERROR: %v\n", err)
+			os.Exit(1)
+		}
+		if len(candidates) == 0 {
+			// A no-match is a healthy answer, not a failure: saying so prevents it being
+			// read as one, which is the distinction the whole provider layer depends on.
+			fmt.Println("result    no candidates (a healthy no-match, not a failure)")
+			return
+		}
+		fmt.Printf("result    %d candidate(s)\n", len(candidates))
+		for i, c := range candidates {
+			fmt.Printf("  [%d] %s (%d) tmdb=%d imdb=%s provider=%s\n",
+				i+1, c.Title, c.Year, c.TMDBID, orDash(c.IMDbID), c.ProviderID)
+			if strings.TrimSpace(c.Overview) != "" {
+				fmt.Printf("      %s\n", truncate(c.Overview, 120))
+			}
+		}
+
+	case provider.Detailer:
+		record, err := typed.Details(ctx, ref)
+		if err != nil {
+			fmt.Printf("result    ERROR: %v\n", err)
+			os.Exit(1)
+		}
+		if record == nil {
+			fmt.Println("result    no record (a healthy no-match, not a failure)")
+			return
+		}
+		fmt.Printf("result    %s (%d), tmdb=%d imdb=%s runtime=%d\n",
+			record.Title, record.Year, record.TMDBID, orDash(record.IMDbID), record.Runtime)
+
+	case provider.AvailabilityReporter:
+		offers, err := typed.Availability(ctx, ref)
+		if err != nil {
+			fmt.Printf("result    ERROR: %v\n", err)
+			os.Exit(1)
+		}
+		if len(offers) == 0 {
+			fmt.Println("result    no offers (a healthy no-match, not a failure)")
+			return
+		}
+		fmt.Printf("result    %d offer(s)\n", len(offers))
+		for i, o := range offers {
+			fmt.Printf("  [%d] %s region=%s type=%s price=%.2f\n",
+				i+1, o.ProviderName, orDash(o.Region), orDash(o.OfferType), o.Price)
+		}
+
+	case provider.ArtworkLister:
+		art, err := typed.Artwork(ctx, ref)
+		if err != nil {
+			fmt.Printf("result    ERROR: %v\n", err)
+			os.Exit(1)
+		}
+		if len(art) == 0 {
+			fmt.Println("result    no artwork (a healthy no-match, not a failure)")
+			return
+		}
+		fmt.Printf("result    %d image(s)\n", len(art))
+		for i, a := range art {
+			fmt.Printf("  [%d] %s %dx%d %s\n", i+1, orDash(a.Type), a.Width, a.Height, a.URL)
+		}
+
+	case provider.Chatter:
+		fmt.Println("result    provider answers free-form prompts only; use it through the enricher")
+
+	default:
+		fmt.Printf("result    provider declares no capability this probe can exercise\n")
+	}
+}
+
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }
