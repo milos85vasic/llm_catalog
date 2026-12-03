@@ -16,11 +16,39 @@ The Movie Catalog Utility is a single Go binary (`catalog`) driven by a bash wra
 | `internal/scanner` | Recursive SMB walker, change detection, worker pool, root division, per-file pipeline |
 | `internal/analyzer` | ffprobe video analysis over a loopback HTTP range server; quality scoring, HDR detection |
 | `internal/metadata` | TMDB/OMDB/Fanart.tv/Watchmode/Trakt/Simkl clients, enrichment chain |
+| `internal/providers` | Provider adapters over those clients (search/details/availability/artwork/chat) plus `DefaultRegistry` |
+| `internal/providerruntime` | Wiring layer: `RegisterDefaults`, `EnabledFunc`, `DatabaseChatExecutor` — builds a populated registry for a process (no callers yet) |
+| `pkg/provider` | Provider contracts, capability interfaces and `Registry` (no vendors, no I/O) |
+| `pkg/plugin` | Out-of-process provider protocol v1, client adapter, reference server, reusable conformance suite |
+| `pkg/sdk` | Typed Go client for the whole HTTP API (standard library plus `pkg/provider`) |
+| `tools/simklfixture`, `cmd/devsimkl` | Simkl fixture handlers and process, development only |
 | `internal/llm` | Provider chain, sequential execution, cooldown/backoff, token accounting |
 | `internal/assets` | Cover download + validation, thumbnails, ffmpeg frame extraction |
 | `internal/parser` | Filename parsing (title, year, quality, source, codec) and confidence scoring |
 | `internal/smb` | go-smb2 SMB client helpers |
 | `internal/api/v1` | REST handlers |
+
+## Provider Contracts, Registry and SDK
+
+Enrichment sources are also modelled as registered objects, separate from the enrichment chain itself.
+
+**Contracts (`pkg/provider`).** A provider exposes an `Identity` (id, name, version, kind), the `Capabilities` it performs, and its `Health` (state, reason, retry-after). Five capabilities map to five interfaces: `search` → `Searcher`, `details` → `Detailer`, `availability` → `AvailabilityReporter`, `artwork` → `ArtworkLister`, `chat` → `Chatter`. Data types are `Query`, `Ref`, `Candidate`, `Record`, `Availability` and `Artwork`.
+
+**Registry.** `Registry.Register` rejects, as hard errors, an empty id, a duplicate id, an unknown capability, and a capability the provider declares but does not implement (`Implements` is checked at registration, so a lying provider cannot fail deep inside a scan). `ByCapability` returns only enabled providers, ordered by `priority` ascending then `id` ascending — the id tie-break exists so the same configuration always yields the same call sequence. `SetEnabled`/`SetPriority` persist through the `Store` **before** mutating memory, so the running configuration can never disagree with what a restart will produce, and `Load` ignores persisted ids that no longer exist in the build.
+
+`Enabled` and `Health` are separate facts in `provider.View`: a disabled provider whose credentials are rejected reports both.
+
+**Defaults (`internal/providers`).** `DefaultRegistry(cfg, healthFn, opts…)` registers all seven adapters with priority constants: `tmdb` 10, `omdb` 20, `trakt` 30, `watchmode` 40, `simkl` 50, `fanart` 60, `llm` 100. A provider whose credentials are missing is registered *disabled with a reason* rather than omitted, so the gap is visible in the provider list. Simkl is registered disabled unconditionally (see [providers/simkl.md](providers/simkl.md)). Adapters map types and nothing else — no retry policy, no fallback decisions, so enrichment behaviour is unchanged.
+
+**Persistence.** The `provider_settings` table stores operator overrides; `internal/db.ProviderSettingsStore` implements `provider.Store` as an idempotent UPSERT whose `COALESCE` clauses make a partial update partial. Nullable columns are the point: `NULL` means "the operator set no override here", which is not the same as `false` or `0`.
+
+**HTTP surface.** `GET /api/v1/providers`, `GET /api/v1/providers/{id}`, `PATCH /api/v1/providers/{id}` (`enabled` and/or `priority`). The `health.reason` field is never empty for an unusable provider. These are additive: `/health` and `/api/v1/provider-states` keep their shapes.
+
+**External providers (`pkg/plugin`).** Protocol v1 is newline-delimited JSON over a Unix socket: `{"protocol":"llm-catalog.provider.v1","id":N,"method":…,"params":{…}}` answered by `{"id":N,"result":…}` or `{"id":N,"error":{…}}`. Methods: `describe`, `health`, `search`, `details`, `availability`, `artwork`. Each line is capped at `MaxLineBytes` (1 MiB); a mismatched response id, an oversized line or a foreign protocol version is a protocol violation with its own error type, never a silent success. `plugin.Client` adapts it to the same `provider.Provider` interfaces; `plugin.Serve` is the reference server; `plugin.ConformanceSuite` is reusable and runs against a real subprocess over a real socket (`pkg/plugin/testdata/plugin`).
+
+**SDK (`pkg/sdk`).** `sdk.New(baseURL)` returns a client with the services `Movies`, `Versions`, `Providers` and `Assets`; non-2xx responses become `*sdk.APIError` and `sdk.IsNotFound` tests for a 404 without string matching. Its implementation imports only the standard library (`pkg/provider` is allowed but unused).
+
+**Wiring.** `internal/providerruntime.RegisterDefaults` builds the adapters through `internal/providers.DefaultRegistry` and re-registers them, unchanged, into the caller's store-backed registry — the two owners (adapter wiring, persistence) are combined without either being modified. Both binaries use it: `cmd/api-gin` registers the seven built-ins and calls `Load` before serving, and `cmd/catalog` builds the same registry for the scan and for `catalog providers`, then installs `enricher.SetProviderEnabled(providerruntime.EnabledFunc(registry))`. The gate is read on every provider call, so an operator's decision takes effect on the next movie with no restart. A nil gate (a command with no database) means "enabled", preserving the behaviour that existed before the registry.
 
 ## Concurrency & Race-Condition Safety
 
@@ -100,7 +128,7 @@ Orphan movies left by a hard interruption between the movie and version transact
 
 ## Database Schema
 
-The live schema lives in `internal/db/schema.go` (the `Schema` DDL constant) and is applied by `db.Migrate` in `internal/db/queries.go`; `provider_state.go` adds its tables via `EnsureTables`. `Migrate` also dedupes `assets` before creating the `UNIQUE (version_id, path)` index (`idx_assets_version_path`), which cannot live in the DDL because older databases already contain duplicate rows. Ten tables:
+The live schema lives in `internal/db/schema.go` (the `Schema` DDL constant) and is applied by `db.Migrate` in `internal/db/queries.go`; `provider_state.go` adds its tables via `EnsureTables`. `Migrate` also dedupes `assets` before creating the `UNIQUE (version_id, path)` index (`idx_assets_version_path`), which cannot live in the DDL because older databases already contain duplicate rows. Eleven tables:
 
 | Table | Purpose |
 | --- | --- |
@@ -114,6 +142,7 @@ The live schema lives in `internal/db/schema.go` (the `Schema` DDL constant) and
 | `scan_logs` | Per-endpoint scan events |
 | `provider_state` | Per-provider health, cooldown and cumulative token/usage counters |
 | `provider_events` | Append-only audit log of provider state changes and test calls |
+| `provider_settings` | Operator overrides for a provider's `enabled` flag and `priority`; `NULL` means "no override" |
 
 ```sql
 movies (
@@ -257,6 +286,13 @@ provider_events (
   cooldown_seconds INTEGER, retry_count INTEGER,
   created_at TEXT NOT NULL
 );
+
+provider_settings (
+  provider_id TEXT PRIMARY KEY,
+  enabled INTEGER,                -- NULL means "the operator set no override"
+  priority INTEGER,               -- NULL means "the operator set no override"
+  updated_at TEXT NOT NULL
+);
 ```
 
 ## Provider State & Token Accounting
@@ -334,7 +370,10 @@ Behaviours this document deliberately does not claim:
 - The `testing` state, the `cooldown_end` / `test_call` / `test_success` / `test_failure` event types and the test-call helpers are declared but never exercised: no code sets `testing` or writes those events.
 - `provider_state.total_requests` is incremented by the LLM client only; metadata providers never increment it, and `total_rate_limits` is never incremented at all.
 - Fanart.tv failures are swallowed by `enrichArtwork` and never recorded in `provider_state`, so that provider's health is not observable.
-- Watchmode, Trakt and Simkl are wired into the merge path but their requests are answered 404/412 today, so they contribute no fields. Fanart.tv likewise contributes no live artwork. The chain is implemented; the wire contracts are under repair.
+- Trakt and Watchmode issue valid requests at the last live scan (Trakt resolves a TMDB id through `/search/tmdb/{id}?type=movie`, Watchmode does `/v1/search/` then `/v1/title/{id}/details/`) and contributed fields. Simkl's contract is implemented but the configured key is Trakt's, so the live service rejects it; it stays registered disabled. Fanart.tv contributes no live artwork.
+- Enrichment still calls the concrete clients, but now consults the registry first: `Enricher.SetProviderEnabled(providerruntime.EnabledFunc(registry))` is installed by `cmd/catalog`, so a disabled provider is skipped before its HTTP call. Selection *order* is not taken from the registry yet — the enricher's stage order is hard-coded — only enablement is.
+- External providers cannot be installed by configuration: `pkg/plugin` implements the protocol, client and conformance suite (its tests drive a real plugin subprocess over a socket), but no config key names a plugin socket and no process loads one.
+- `pkg/sdk` is tested against `httptest` servers that emit the handlers' JSON; the live-service check is `cmd/smoketest`, which is not part of `make ci`.
 
 ## Phases
 

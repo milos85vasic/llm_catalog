@@ -253,21 +253,47 @@ func (r *runner) run(ctx context.Context, c *sdk.Client, movieID int64, provider
 		return nil
 	})
 
+	// /covers serves a VERSION's local cover_path, not the movie's remote poster_path, so
+	// the probe has to look at versions. Not every version has a cover - /covers answers 404
+	// for those - so find one that does rather than asserting on the first movie listed.
 	r.check("Assets.Fetch cover", func() error {
-		if picked == 0 {
-			return errors.New("no movie id available")
-		}
-		body, contentType, err := c.Assets().Fetch(ctx, c.Assets().CoverURL(picked))
+		list, err := c.Movies().List(ctx, sdk.ListOptions{Limit: 40})
 		if err != nil {
 			return err
 		}
-		if len(body) == 0 {
-			return errors.New("empty image body")
+		var tried int
+		var lastErr error
+		for _, m := range list.Movies {
+			versions, err := c.Movies().Versions(ctx, m.ID)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			for _, v := range versions.Versions {
+				if v.CoverPath == "" {
+					continue
+				}
+				tried++
+				body, contentType, err := c.Assets().Fetch(ctx, c.Assets().CoverURL(m.ID))
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				if len(body) == 0 {
+					lastErr = errors.New("empty image body")
+					continue
+				}
+				if contentType == "" {
+					lastErr = errors.New("no content type")
+					continue
+				}
+				fmt.Printf("      cover for movie %d: %d bytes, %s\n", m.ID, len(body), contentType)
+				return nil
+			}
 		}
-		if contentType == "" {
-			return errors.New("no content type")
+		if tried == 0 {
+			return errors.New("no version with a local cover in the first 40 movies; cannot verify the cover route")
 		}
-		fmt.Printf("      cover: %d bytes, %s\n", len(body), contentType)
-		return nil
+		return fmt.Errorf("tried %d movies with local covers, all failed: %w", tried, lastErr)
 	})
 }

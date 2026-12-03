@@ -187,3 +187,81 @@ insert fail, leaving a row with no versions.
 ### System health at hand-off
 Root filesystem 441G free (75%); all project data on /mnt/DATA7TB (6.4T free,
 assets 1.2G, database 18M). No stray catalog/ffmpeg/ffprobe/du/find processes.
+
+---
+
+## Cycle: provider contracts, registry, plugin protocol and SDK (2026-12-03, night)
+
+### Built
+- **`pkg/provider`** — the contracts every enrichment source implements: `Identity`,
+  `Kind`, `Capability` (search/details/availability/artwork/chat), `Health`,
+  `Query`/`Ref`/`Candidate`/`Record`/`Availability`/`Artwork`, one interface per
+  capability, and `Registry`. Registration rejects an empty id, a duplicate id, an
+  unknown capability, and a capability declared but not implemented. Selection is
+  `priority` ascending then `id` ascending, over enabled providers only. `SetEnabled` /
+  `SetPriority` persist before mutating memory; `Load` ignores ids no longer in the build.
+- **`internal/providers`** — seven adapters over the existing `internal/metadata`
+  clients (tmdb, omdb, trakt, watchmode, simkl, fanart, llm) plus
+  `DefaultRegistry(cfg, healthFn, …)` with priority constants 10/20/30/40/50/60/100. A
+  provider whose configuration cannot reach it is registered disabled **with a reason**
+  that names the setting to fix. Adapters map types only — no retry policy, no fallback
+  decisions — so enrichment behaviour is unchanged.
+- **`internal/providerruntime`** — `RegisterDefaults` bridges the two owners (adapter
+  wiring, store-backed persistence) by re-registering `DefaultRegistry`'s providers into
+  the caller's registry; `EnabledFunc` adapts a registry into the enablement predicate;
+  `DatabaseChatExecutor` supplies the LLM chat executor.
+- **`pkg/plugin`** — protocol v1: newline-delimited JSON over a Unix socket, capped at
+  1 MiB per line, per-call timeout, `id`-mismatch and foreign-version detection as
+  explicit protocol violations. Client adapter (`provider.Provider` behind a socket),
+  reference `Serve`, and a reusable `ConformanceSuite` that runs against a real compiled
+  plugin subprocess over a real socket.
+- **`pkg/sdk`** — typed client for the whole HTTP API (`Movies`, `Versions`, `Providers`,
+  `Assets`), standard library only, `*APIError` with a status code and `IsNotFound`.
+- **`provider_settings`** table + `db.ProviderSettingsStore` — nullable `enabled` and
+  `priority` mean "no operator override"; one idempotent UPSERT with `COALESCE` so a
+  partial update stays partial.
+- **API** — additive `GET /api/v1/providers`, `GET /api/v1/providers/{id}`,
+  `PATCH /api/v1/providers/{id}`. `health.reason` is never empty for an unusable
+  provider. Both binaries now register the seven built-ins and load persisted overrides;
+  `cmd/catalog` also installs `enricher.SetProviderEnabled`, so a switch takes effect on
+  the next movie.
+- **`catalog providers`** subcommand — `list`, `enable <id>`, `disable <id>`,
+  `priority <id> <int>`, reading the same database the server writes.
+- **`cmd/smoketest`** — runs every SDK call against a live instance and reports
+  PASS/FAIL per call; exits non-zero on any failure. It is not part of `make ci`.
+- **Simkl local boot** — `tools/simklfixture` (importable handlers), `cmd/devsimkl`
+  (process), `docker-compose.dev.yml` profile `simkl-fixture`, documented in
+  `docs/providers/simkl.md`. Synthetic records say so in their own text.
+- **SpecKit 1.0.7 + SuperSpec extension** — `.specify/` (constitution at
+  `.specify/memory/constitution.md`), `.claude/skills/speckit-*`, and
+  `speckit.superspec.{status,brainstorm,tasks,execute,review}`; feature spec, plan and
+  task list in `specs/001-provider-sdk-architecture/`.
+
+### Verified
+- `go build ./...` clean.
+- 151 new test cases, all passing at hand-off: `pkg/provider` 16, `internal/providers`
+  16, `internal/providerruntime` 7, `pkg/plugin` 39 (protocol 13, client 14, conformance
+  12), `pkg/sdk` 45 (sdk 42, imports 3), `internal/api/v1/providers_test.go` 13,
+  `internal/db/provider_settings_test.go` 9, `internal/metadata/simkl_fixture_test.go` 3,
+  `internal/metadata/enrichment_gate_test.go` 3.
+- Simkl's real client is exercised against the fixture, not a mock: a known TMDB id
+  resolves through the redirect and fetches a record, an unknown id is a healthy
+  `nil, nil`, and a rejected client id returns an error naming `client_id_failed`.
+- Plugin conformance builds `pkg/plugin/testdata/plugin` and talks to it over a socket,
+  including the hostile cases: id mismatch, oversized line, hung call, absent socket.
+
+### Open items
+- **Simkl needs a real application key** for live use (operator action). Until then it is
+  registered disabled, and enabling it against the live API yields `auth_failed` after
+  one call.
+- **The external plugin protocol is new.** Nothing loads a plugin from configuration yet,
+  so `pkg/plugin` is a tested library without a caller; a third-party implementer also
+  has no installer path.
+- **Registry order does not drive enrichment.** Enablement crosses over through
+  `SetProviderEnabled`; the enricher's stage order and additive merge order are still
+  hard-coded, so `priority` is visible and persisted but not yet obeyed by a scan.
+- **SDK live verification is manual.** `cmd/smoketest` exists and runs every call, but it
+  needs a running server and a populated catalogue, so it is not in `make ci`.
+- `internal/config` has no plugin/socket key; adding one is a prerequisite for the
+  out-of-tree path the protocol was built for.
+

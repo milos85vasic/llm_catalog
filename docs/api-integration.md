@@ -102,10 +102,13 @@ watchmode:
 **Free Tier:** 2,500 credits/month
 **Authentication:** API Key
 
-**Behavior:** merged onto an accepted TMDB result — fills streaming providers, and fills release date / runtime / rating only where those fields are still empty. **Not producing data today:** the request is answered `404`/`412`, so nothing is merged; the contract is under repair.
+**Behavior:** merged onto an accepted TMDB result — fills streaming providers, and fills release date / runtime / rating only where those fields are still empty. **Producing data:** the two-call contract below issues valid requests and Watchmode contributed streaming availability at the last live scan.
 
 **Endpoints Used:**
-- `/title/search?tmdb_id={id}` — streaming sources for a TMDB ID (`SearchByTMDBID`). Note this is the *search* endpoint, not `/title/{id}/details`.
+- `GET /v1/search/?search_field=tmdb_movie_id&types=movie` — resolve the Watchmode id (a TMDB id is not a Watchmode id)
+- `GET /v1/title/{id}/details/` — the movie record
+
+`base_url` may be given with or without the `/v1` suffix; it is normalised. A search with no title results is a healthy no-match (`nil, nil`), not an error.
 
 ### 5. Trakt.tv — Movie Metadata & Ratings
 
@@ -126,11 +129,11 @@ trakt:
 **Free Tier:** 200-1,000 requests/hour
 **Authentication:** Client ID
 
-**Behavior:** merged onto an accepted TMDB result. A longer Trakt plot replaces the TMDB one; genres and cast fill only when empty. **Not producing data today:** the request is answered `404`/`412`, so nothing is merged; the contract is under repair.
+**Behavior:** merged onto an accepted TMDB result. A longer Trakt plot replaces the TMDB one; genres and cast fill only when empty. **Producing data:** the id-resolution call below issues a valid request and Trakt contributed fields at the last live scan.
 
 **Endpoints Used:**
-- `/movies/{id}` — Movie details by Trakt ID
-- `/movies/{slug}` — Movie details by slug
+- `GET /search/tmdb/{tmdb_id}?type=movie&extended=full` — resolve a TMDB id to the Trakt movie record. `/movies/{id}` is Trakt's *own* id namespace; handing it a TMDB id 404s for most titles and returns a different movie when the numbers happen to collide.
+- Headers `trakt-api-key` (the client id) and `trakt-api-version: 2` are required on every call.
 
 ### 6. Simkl — Multi-Media Tracking
 
@@ -151,10 +154,11 @@ simkl:
 **Free Tier:** Generous non-commercial
 **Authentication:** Client ID + Client Secret
 
-**Behavior:** merged onto an accepted TMDB result, filling rating, plot, genres and cast only where empty. **Not producing data today:** the request is answered `404`/`412`, so nothing is merged; the contract is under repair.
+**Behavior:** merged onto an accepted TMDB result, filling rating, plot, genres and cast only where empty. **Not producing data today:** the live service rejects the configured client id with `{"error":"client_id_failed"}`, because that value is Trakt's key. The code path is complete and tested against a local fixture; what is missing is a Simkl application key. See [providers/simkl.md](providers/simkl.md).
 
 **Endpoints Used:**
-- `/search/movies/{tmdb_id}` — Search by TMDB ID
+- `GET /redirect?to=simkl&tmdb={id}&type=movie` — resolve a TMDB id to a Simkl id (the id is read from the `Location` path; the redirect is not followed)
+- `GET /movies/{simkl_id}?extended=full` — the movie record
 
 ## Enrichment Chain
 
@@ -325,6 +329,9 @@ The canonical server is `cmd/api-gin`. A second, legacy `net/http` server (`cmd/
 | GET | `/api/v1/covers/{movie_id}` | — | Serves the first non-empty version cover for the movie |
 | GET | `/api/v1/artwork/{movie_id}/{type}` | — | `type` must be `logo`, `clearart` or `discart` |
 | POST | `/api/v1/movies/{id}/reprocess` | — | Reset processing/enrichment state |
+| GET | `/api/v1/providers` | — | Every registered provider, enabled or not, ordered by priority then id |
+| GET | `/api/v1/providers/{id}` | — | One provider; an unknown id is a 404 |
+| PATCH | `/api/v1/providers/{id}` | — | JSON body with `enabled` and/or `priority`; persisted before the in-memory change |
 
 ### Response Shapes
 
@@ -337,6 +344,7 @@ There is no generic `data` envelope. Each handler returns its own keys:
 - Streams: `{"streams": [...], "count": N}`
 - Stats: a flat object with `movie_count`, `version_count`, `complete_movies`, `incomplete_movies`, `complete_versions`, `incomplete_versions`, `missing_covers`, `missing_posters`, `api_keys_configured`
 - Provider states: a JSON array of `{provider_name, state, cooldown_until, consecutive_failures, last_error_code, last_error_message, last_success_at, last_failure_at, retry_count}`
+- Providers: `{"providers":[{id, name, version, kind, capabilities, enabled, priority, source, health:{state, reason, retry_after}}]}`, ordered by priority then id; a single provider is the same object without the envelope
 - Errors: `{"error": "message"}` with 400/404/500
 
 `VersionInfo` fields: `id`, `movie_id`, `endpoint_id`, `directory_path`, `file_path`, `remote_url`, `quality`, `quality_label`, `quality_score`, `subtitle_languages`, `cover_path`, `thumbnail_low_path`, `thumbnail_high_path`, `frame_paths`, `video_codec`, `video_profile`, `video_bitrate`, `video_framerate`, `video_resolution`, `video_hdr`, `container_format`, `overall_bitrate`, `duration_seconds`, `fingerprint`, `processing_status`, `analyzed_at`.
@@ -344,6 +352,14 @@ There is no generic `data` envelope. Each handler returns its own keys:
 `StreamInfo` fields match the `video_streams` columns plus `stream_type`, excluding `tags`.
 
 `stats.api_keys_configured` is currently hardcoded to `4` rather than counted from config.
+
+### Provider inspection and configuration
+
+These endpoints are additive: `/health` and `/api/v1/provider-states` keep their shapes. A `PATCH` accepts `{"enabled":true}`, `{"priority":5}` or both; an empty body, or a body with neither field, is a `400` rather than a silent no-op. A write that cannot be persisted returns 500 and leaves the running configuration untouched. `health.reason` is never empty for an unusable provider: it either carries the provider's own explanation or restates the state with the action that clears it.
+
+`enabled` is the operator switch and `health` is the provider's own report — a disabled provider with rejected credentials shows both. Providers are declared in `pkg/provider` and registered by `internal/providers.DefaultRegistry`; selection is by capability, ordered by priority ascending then id ascending. See [providers/architecture.md](providers/architecture.md).
+
+**Wiring:** `cmd/api-gin` builds the registry with `provider.NewRegistry(db.NewProviderSettingsStore(database))`, registers the seven built-ins through `providerruntime.RegisterDefaults`, then calls `Load` before serving — so `GET /api/v1/providers` lists them all, including the disabled ones. `cmd/catalog` builds the same registry for a scan and installs `enricher.SetProviderEnabled(providerruntime.EnabledFunc(registry))`, so `PATCH /api/v1/providers/{id}` and `./catalog-scan providers disable <id>` change what the next enriched movie does, with no restart. Enablement is what crosses over: the enricher's stage order is still hard-coded.
 
 ### Individual Movie Re-processing
 
@@ -448,7 +464,9 @@ go test ./internal/analyzer/... -v
 ## Known gaps
 
 - `stats.api_keys_configured` is a hardcoded constant (`4`), not a count of configured credentials.
-- **Watchmode, Trakt and Simkl are integrated, request contracts under repair.** As of the last live scan those three return `404`/`412` and contribute no data: the code paths, gating and merge logic all exist, but the wire requests do not yet satisfy each API. Treat their sections above as the intended contract, not a description of current output. Fanart.tv never records provider state, so its health is invisible in `provider_state`.
+- **Trakt and Watchmode contribute; Simkl is blocked on a credential.** Both fixed integrations issued valid requests at the last live scan (Trakt resolves the TMDB id through `/search/tmdb/{id}`, Watchmode does a two-call search-then-details lookup). Simkl needs a real application key — the live service answers `{"error":"client_id_failed"}` for the configured one. Fanart.tv never records provider state, so its health is invisible in `provider_state`.
+- **The registry governs enablement, not order.** `Enricher.Enrich` consults a `ProviderEnabledFunc` installed by `cmd/catalog`, so a disabled provider is skipped before its HTTP call. Stage order and the additive merge order are still written into the code, not read from `provider.Registry.ByCapability`.
+- **External providers cannot be loaded from configuration.** `pkg/plugin` ships protocol v1, a client, a reference server and a conformance suite, but nothing reads a plugin socket path.
 - `provider_events` only ever receives `state_transition`, `cooldown_start` and `admin_notified`; `cooldown_end`, `test_call`, `test_success` and `test_failure` are declared but never emitted, and no code enters the `testing` state.
 - `provider_state.total_requests` and the token counters are written by the LLM client only; metadata providers keep `total_requests = 0`. `total_rate_limits` is never incremented.
 - `tmdb.enable_omdb_fallback` is parsed but never read: stage 2 runs whenever OMDB has a key configured.
@@ -456,5 +474,5 @@ go test ./internal/analyzer/... -v
 - Watchmode, Fanart.tv, Trakt and Simkl expose a single credential each; the multi-key rotation described in older revisions of this document applies to OMDB only.
 - Fanart.tv URLs are stored on the `movies` row (`logo_path`, `clearart_path`, `discart_path`) but the images are not downloaded to `assets/`; `/api/v1/artwork/{movie_id}/{type}` serves the file path if one exists on disk.
 - The API has no write surface other than `POST /api/v1/movies/{id}/reprocess`; there is no trigger-scan endpoint, so scanning remains a CLI operation. The reprocess handler also 404s on an unknown `id` rather than queueing nothing.
-- **Trakt merge was unreachable, and the contract is being repaired now.** `Enricher.Enrich` passes `m.TMDBID` into `TraktClient.GetMovie`, but `/movies/{id}` is Trakt's *own* id namespace, so a TMDB id 404s for most titles and the merge is skipped. Combined with missing `trakt-api-key` / `trakt-api-version` headers and the Watchmode/Simkl request shapes, that is why all three return 404/412 and contribute nothing. Read the sections above as the intended contract and this list as the current truth until a live scan shows real fields landing.
+- **The Trakt merge was unreachable and now resolves ids.** `Enricher.Enrich` passes `m.TMDBID` into `TraktClient.GetMovie`, which used to hit `/movies/{id}` — Trakt's *own* id namespace — and 404 for most titles. It now resolves through `/search/tmdb/{id}?type=movie&extended=full` with the required `trakt-api-key` / `trakt-api-version` headers, and Watchmode's request shape was corrected the same way (see the sections above).
 - **The OMDB IMDb-ID lookup path never fires.** In `Enrich` the TMDB result is assigned inside the `if tmdbReady` block (`m, err := ...`), so the outer movie is still nil when stage 2 runs; `enrichWithOMDB` therefore always takes the title + year branch. Also a code fix, not a documentation gap.

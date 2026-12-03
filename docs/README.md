@@ -7,6 +7,8 @@ This directory contains all documentation, design specs, and operational materia
 | `configuration.md` | Full configuration reference for `config.yaml` and `llm.yaml`, including `.example` usage |
 | `architecture.md` | System design, concurrency model, ffprobe analysis pipeline, DB schema, provider state |
 | `api-integration.md` | Every metadata/artwork/streaming provider contract, the enrichment acceptance/validation gates, provider states, and the REST API surface |
+| `providers/architecture.md` | Provider contracts and capability interfaces, registry selection rules, the out-of-process plugin protocol, and the Go SDK |
+| `providers/simkl.md` | Why Simkl is registered disabled and deferred, what the operator must do for live use, and how to boot it locally against the fixture |
 | `operations.md` | Scanning, rescanning, DB reset, provider health and states, recovery, backup, local CI, error handling |
 | `superpowers/specs/` | Approved design documents (brainstorming gate) |
 | `superpowers/plans/` | Implementation plans derived from those specs |

@@ -1,6 +1,10 @@
 package main
 
+// The Gin HTTP server: registry construction, provider endpoints, and the
+// catalogue routes.
+
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,6 +17,8 @@ import (
 	"llm-catalog/internal/api/v1"
 	"llm-catalog/internal/config"
 	"llm-catalog/internal/db"
+	"llm-catalog/internal/providerruntime"
+	"llm-catalog/pkg/provider"
 )
 
 func main() {
@@ -38,6 +44,29 @@ func main() {
 	router.Use(gin.Logger())
 	router.Use(gin.Recovery())
 
+	// The registry owns provider enablement and priority, so it is built from the same
+	// configuration and the same database the scanner uses: the seven built-in adapters
+	// at their configured priorities, backed by the settings store that persists
+	// operator overrides. Building it empty (the previous state) served an honest 200
+	// with an empty list, which told an operator nothing about the providers actually
+	// in the build.
+	registry := provider.NewRegistry(db.NewProviderSettingsStore(database))
+	// Health comes from the state the pipeline already persisted: cheaper and truer than
+	// probing a provider on every admin page load, and it cannot trip a rate limit itself.
+	if err := providerruntime.RegisterDefaults(context.Background(), registry, cfg,
+		providerruntime.HealthFromDatabase(database),
+		providerruntime.DatabaseChatExecutor(database, cfg)); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to register providers: %v\n", err)
+		os.Exit(1)
+	}
+	// Persisted operator overrides are loaded before the server starts serving, so a
+	// provider the operator disabled stays disabled across a restart.
+	if err := registry.Load(context.Background()); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load provider settings: %v\n", err)
+		os.Exit(1)
+	}
+	providerAPI := v1.NewProviderAPI(registry)
+
 	// Health check
 	router.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -56,6 +85,12 @@ func main() {
 
 		// Provider state monitoring endpoints
 		v1group.GET("/provider-states", v1.HandleProviderStates(database))
+
+		// Provider inspection and configuration endpoints. Additive: neither
+		// /health nor /provider-states changes shape.
+		v1group.GET("/providers", providerAPI.List)
+		v1group.GET("/providers/:id", providerAPI.Get)
+		v1group.PATCH("/providers/:id", providerAPI.Patch)
 
 		// Cover artwork endpoints
 		v1group.GET("/covers/:movie_id", v1.HandleCover(database, cfg.Assets.Root))

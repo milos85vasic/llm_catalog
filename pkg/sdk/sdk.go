@@ -552,14 +552,22 @@ func (c *Client) Assets() *AssetsService { return &AssetsService{client: c} }
 type AssetsService struct{ client *Client }
 
 // CoverURL returns the URL of a movie's cover image.
+//
+// The prefix is /api/v1: the cover route lives under the versioned group. An earlier
+// build of this SDK omitted it, and every cover request 404'd against a server that was
+// serving the image perfectly well - which is the failure the live smoke test exists to
+// catch, since httptest servers built from the same wrong assumption would agree with it.
 func (a *AssetsService) CoverURL(movieID int64) string {
-	return fmt.Sprintf("%s/covers/%d", strings.TrimRight(a.client.BaseURL(), "/"), movieID)
+	return fmt.Sprintf("%s/api/v1/covers/%d", strings.TrimRight(a.client.BaseURL(), "/"), movieID)
 }
 
-// ArtworkURL returns the URL of a movie's artwork of the given type
-// (poster, backdrop, logo, clearart, discart).
+// ArtworkURL returns the URL of a movie's artwork of the given type.
+//
+// The service serves three types only - "logo", "clearart" and "discart" - and answers 400
+// for anything else. Posters and backdrops are not artwork here: they are the movie's
+// poster_path/backdrop_path, fetched directly.
 func (a *AssetsService) ArtworkURL(movieID int64, artType string) string {
-	return fmt.Sprintf("%s/artwork/%d/%s", strings.TrimRight(a.client.BaseURL(), "/"),
+	return fmt.Sprintf("%s/api/v1/artwork/%d/%s", strings.TrimRight(a.client.BaseURL(), "/"),
 		movieID, url.PathEscape(artType))
 }
 

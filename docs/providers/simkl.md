@@ -22,9 +22,11 @@ Simkl and Trakt issue unrelated application keys; one cannot stand in for the ot
 This is deliberately documented rather than hidden, because the honest failure is
 contained and cheap:
 
-- Simkl is registered **disabled by default**, so it is never called during a scan.
-- Enabling it without a valid key produces one rejection, then a long cooldown. It costs
-  nothing per scan and cannot corrupt catalogue data.
+- Simkl is registered **disabled by default** in the provider registry, and the enricher
+  consults that registry before each provider call, so a default scan never calls it.
+- Once an operator enables it, `provider_state` is the second gate: a rejected credential
+  parks Simkl in `auth_failed` for 24 hours after one call, so it costs nothing per scan
+  and cannot corrupt catalogue data.
 - The error text names `client_id_failed` and the setting to fix, and it is produced on
   the *redirect* call — the first call made — rather than a bare `simkl status 412`
   discovered later. (That was a real defect: the actionable message existed only on the
@@ -104,7 +106,20 @@ curl -X PATCH http://127.0.0.1:8080/api/v1/providers/simkl \
      -d '{"enabled":true}'
 ```
 
-`GET /api/v1/providers/simkl` should now report `enabled: true` and `health.state: healthy`.
+`GET /api/v1/providers/simkl` then reports `enabled: true`. Its `health.state` is what the
+provider itself reports, so against the fixture you should see `healthy` after the first
+successful call; against the live service you will see `auth_failed` until a real Simkl app
+key is configured.
+
+Both binaries build the same registry and the enricher consults it before each provider
+call, so the next `./catalog-scan rescan` respects this switch without a restart. If you
+have not started the server, `./catalog-scan providers disable simkl` writes the same
+setting to `provider_settings`.
+
+> **Verified path today.** The fixture is proven by
+> `internal/metadata/simkl_fixture_test.go`, which drives the real `SimklClient` against
+> `tools/simklfixture` over `httptest`. The HTTP procedure above is the operator-facing
+> path; no live success against `api.simkl.com` is claimed.
 
 ### Tear down
 

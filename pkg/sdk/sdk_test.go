@@ -1436,9 +1436,9 @@ func TestAssetsCoverURL(t *testing.T) {
 		movieID int64
 		want    string
 	}{
-		{name: "plain base", baseURL: "http://127.0.0.1:8080", movieID: 42, want: "http://127.0.0.1:8080/covers/42"},
-		{name: "trailing slash base", baseURL: "http://127.0.0.1:8080/", movieID: 42, want: "http://127.0.0.1:8080/covers/42"},
-		{name: "path prefix with slash", baseURL: "https://example.com/catalog/", movieID: 7, want: "https://example.com/catalog/covers/7"},
+		{name: "plain base", baseURL: "http://127.0.0.1:8080", movieID: 42, want: "http://127.0.0.1:8080/api/v1/covers/42"},
+		{name: "trailing slash base", baseURL: "http://127.0.0.1:8080/", movieID: 42, want: "http://127.0.0.1:8080/api/v1/covers/42"},
+		{name: "path prefix with slash", baseURL: "https://example.com/catalog/", movieID: 7, want: "https://example.com/catalog/api/v1/covers/7"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1459,13 +1459,13 @@ func TestAssetsArtworkURL(t *testing.T) {
 		want    string
 	}{
 		{name: "logo", baseURL: "http://127.0.0.1:8080", movieID: 42, artType: "logo",
-			want: "http://127.0.0.1:8080/artwork/42/logo"},
+			want: "http://127.0.0.1:8080/api/v1/artwork/42/logo"},
 		{name: "clearart with trailing slash base", baseURL: "http://127.0.0.1:8080/", movieID: 42, artType: "clearart",
-			want: "http://127.0.0.1:8080/artwork/42/clearart"},
+			want: "http://127.0.0.1:8080/api/v1/artwork/42/clearart"},
 		{name: "discart with path prefix", baseURL: "https://example.com/catalog/", movieID: 7, artType: "discart",
-			want: "https://example.com/catalog/artwork/7/discart"},
+			want: "https://example.com/catalog/api/v1/artwork/7/discart"},
 		{name: "art type is escaped", baseURL: "http://127.0.0.1:8080", movieID: 7, artType: "a/b",
-			want: "http://127.0.0.1:8080/artwork/7/a%2Fb"},
+			want: "http://127.0.0.1:8080/api/v1/artwork/7/a%2Fb"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1481,12 +1481,11 @@ func TestAssetsArtworkURL(t *testing.T) {
 // service actually registers: GET /api/v1/covers/{movie_id} and
 // GET /api/v1/artwork/{movie_id}/{type} (see cmd/api-gin/main.go).
 //
-// Both asset URLs are built WITHOUT the /api/v1 prefix that every other SDK path carries,
-// so against a server exposing the documented routes they are a 404. This test pins that
-// behaviour and would go red the moment the URLs are corrected - which is the point: the
-// mismatch is recorded in a test instead of a comment nobody reads. The control case in
-// each subtest proves the fixture really does serve the asset at the documented route, so
-// a failure cannot be blamed on the test server.
+// This test exists because an earlier build of the SDK omitted the /api/v1 prefix on both
+// asset URLs. Unit fixtures written from the same wrong assumption agreed with it, so the
+// suite was green while every real cover request returned 404. The lesson is encoded here:
+// assert against the routes the service registers, and let cmd/smoketest confirm the same
+// thing against a running server.
 func TestAssetsLinks_MatchServerRoutes(t *testing.T) {
 	const pngBody = "\x89PNG\r\n\x1a\n-fake-image-bytes"
 
@@ -1506,41 +1505,36 @@ func TestAssetsLinks_MatchServerRoutes(t *testing.T) {
 	srv, rec := newServer(t, mux.ServeHTTP)
 	c := newClient(t, srv.URL)
 
-	t.Run("cover", func(t *testing.T) {
-		// Control: the fixture serves the asset at the documented route.
-		if body, ct, err := c.Assets().Fetch(context.Background(), srv.URL+"/api/v1/covers/42"); err != nil {
-			t.Fatalf("control fetch of the documented route: %v", err)
-		} else if string(body) != pngBody || ct != "image/png" {
-			t.Fatalf("control fetch = %q (%q), want the served PNG", body, ct)
-		}
+	cases := []struct {
+		name string
+		url  string
+		path string
+	}{
+		{name: "cover", url: c.Assets().CoverURL(42), path: "/api/v1/covers/42"},
+		{name: "artwork", url: c.Assets().ArtworkURL(42, "logo"), path: "/api/v1/artwork/42/logo"},
+	}
 
-		// The URL CoverURL builds lacks /api/v1, so it misses the route.
-		body, ct, err := c.Assets().Fetch(context.Background(), c.Assets().CoverURL(42))
-		if err == nil {
-			t.Fatalf("Fetch(%s) succeeded with %q (%q); CoverURL currently omits the /api/v1 prefix",
-				c.Assets().CoverURL(42), body, ct)
-		}
-		if !sdk.IsNotFound(err) {
-			t.Fatalf("IsNotFound(%v) = false, want true for the unregistered path", err)
-		}
-	})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, ct, err := c.Assets().Fetch(context.Background(), tc.url)
+			if err != nil {
+				t.Fatalf("Fetch(%s) failed against the route the service registers: %v", tc.url, err)
+			}
+			if string(body) != pngBody {
+				t.Fatalf("body = %q, want the served image", body)
+			}
+			if ct != "image/png" {
+				t.Fatalf("content type = %q, want image/png", ct)
+			}
+		})
+	}
 
-	t.Run("artwork", func(t *testing.T) {
-		if _, _, err := c.Assets().Fetch(context.Background(), srv.URL+"/api/v1/artwork/42/logo"); err != nil {
-			t.Fatalf("control fetch of the documented route: %v", err)
-		}
-		if _, _, err := c.Assets().Fetch(context.Background(), c.Assets().ArtworkURL(42, "logo")); err == nil {
-			t.Fatalf("Fetch(%s) succeeded; ArtworkURL currently omits the /api/v1 prefix",
-				c.Assets().ArtworkURL(42, "logo"))
-		}
-	})
-
-	// Record the paths the asset fetches used, so the omission is visible in a failure log.
+	// Pin the exact paths, so a future prefix change fails here rather than in production.
 	var paths []string
 	for _, r := range rec.all() {
 		paths = append(paths, r.Path)
 	}
-	want := []string{"/api/v1/covers/42", "/covers/42", "/api/v1/artwork/42/logo", "/artwork/42/logo"}
+	want := []string{"/api/v1/covers/42", "/api/v1/artwork/42/logo"}
 	if strings.Join(paths, ",") != strings.Join(want, ",") {
 		t.Fatalf("paths = %v, want %v", paths, want)
 	}

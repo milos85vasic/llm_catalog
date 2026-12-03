@@ -16,6 +16,37 @@ import (
 	"llm-catalog/internal/parser"
 )
 
+// The provider ids this package asks the registry about.
+//
+// They are the stable ids internal/providers registers and the keys persisted operator
+// overrides are stored under, so they must match internal/providers exactly. The same
+// constants are used for the provider-state bookkeeping below, which used to spell the
+// names inline in eight places.
+const (
+	// ProviderIDTMDB is the TMDB provider id.
+	ProviderIDTMDB = "tmdb"
+	// ProviderIDOMDB is the OMDb provider id.
+	ProviderIDOMDB = "omdb"
+	// ProviderIDTrakt is the Trakt provider id.
+	ProviderIDTrakt = "trakt"
+	// ProviderIDWatchmode is the Watchmode provider id.
+	ProviderIDWatchmode = "watchmode"
+	// ProviderIDSimkl is the Simkl provider id.
+	ProviderIDSimkl = "simkl"
+	// ProviderIDFanart is the Fanart.tv provider id.
+	ProviderIDFanart = "fanart"
+	// ProviderIDLLM is the LLM provider id.
+	ProviderIDLLM = "llm"
+)
+
+// ProviderEnabledFunc reports whether an operator has a provider switched on.
+//
+// It is one function rather than a list of names so the enricher never learns *why* a
+// provider is off (an operator switch, a missing credential, a removed adapter): it asks
+// about the id it is about to call and is told yes or no. The wiring layer supplies it,
+// backed by pkg/provider.Registry, which is the single owner of enablement.
+type ProviderEnabledFunc func(providerID string) bool
+
 // Enricher chains multiple metadata providers with validation.
 type Enricher struct {
 	tmdb      *TMDBClient
@@ -28,6 +59,10 @@ type Enricher struct {
 	psm       *db.ProviderStateManager
 	cfg       config.Scanner
 	logger    *slog.Logger
+	// enabled is the operator enablement gate. Nil means "no gate was supplied", in
+	// which case every configured provider is consulted exactly as before the
+	// registry existed. See SetProviderEnabled.
+	enabled ProviderEnabledFunc
 }
 
 // NewEnricher creates a new enricher with all providers.
@@ -56,6 +91,40 @@ func NewEnricher(
 	}
 }
 
+// SetProviderEnabled installs the operator enablement gate and returns the enricher so
+// the wiring reads in one statement.
+//
+// The gate is consulted immediately before each provider call: a provider the operator
+// has switched off is not called, while every provider that is switched on keeps the
+// existing position in the fallback ladder, so a default configuration enriches exactly
+// as it did before. Passing nil removes the gate and restores that historical behaviour,
+// which is what a focused unit test wants when it exercises one provider in isolation.
+func (e *Enricher) SetProviderEnabled(enabled ProviderEnabledFunc) *Enricher {
+	e.enabled = enabled
+	return e
+}
+
+// mayUse reports whether providerID may be called.
+//
+// A nil gate answers yes: no registry is wired, so nothing has told this enricher to stay
+// away from a provider. A false answer is an operator decision, and calling the provider
+// anyway would make `catalog providers disable <id>` and PATCH /api/v1/providers/{id} a
+// decoration instead of a switch.
+func (e *Enricher) mayUse(providerID string) bool {
+	if e.enabled == nil {
+		return true
+	}
+	if e.enabled(providerID) {
+		return true
+	}
+	if e.logger != nil {
+		// Debug, not Warn: the operator chose this, so it is not an incident. It is
+		// still recorded because "why is this field empty" is otherwise unanswerable.
+		e.logger.Debug("provider disabled by operator, skipping", "provider", providerID)
+	}
+	return false
+}
+
 // Enrich enriches movie metadata using all available providers.
 // It validates the result and retries with fallbacks until complete or all fail.
 func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, analysis *analyzer.VideoAnalysis) (*Movie, error) {
@@ -70,14 +139,17 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 	}
 
 	// Check if TMDB provider is ready (not in cooldown or auth_failed)
-	tmdbReady, err := e.psm.IsProviderReady("tmdb")
+	// The operator gate is checked before the provider-state check and before the call:
+	// a provider the operator switched off must not be called even when it is healthy,
+	// and must not have its cooldown bookkeeping churned for a call that never happens.
+	tmdbReady, err := e.psm.IsProviderReady(ProviderIDTMDB)
 	if err != nil {
 		e.logger.Warn("TMDB provider state check failed", "error", err)
 	} else if !tmdbReady {
 		e.logger.Warn("TMDB provider not ready (cooldown or auth_failed), skipping")
 	}
 
-	if tmdbReady {
+	if tmdbReady && e.mayUse(ProviderIDTMDB) {
 		// Assign, do not declare: ':=' here shadowed the outer m/err, so a TMDB
 		// result that later failed the strict gate was invisible to the OMDB
 		// fallback and to fillMissingFields — TMDB data was silently discarded.
@@ -88,28 +160,28 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 				// The provider answered correctly and simply has no match. Treat
 				// it as a healthy response so an obscure title cannot cool the
 				// provider down and blank enrichment for other films.
-				if perr := e.psm.UpdateProviderStateAfterSuccess("tmdb"); perr != nil {
+				if perr := e.psm.UpdateProviderStateAfterSuccess(ProviderIDTMDB); perr != nil {
 					e.logger.Warn("failed to record TMDB provider state", "error", perr)
 				}
 				e.logger.Warn("TMDB has no match", "title", title, "year", year)
 			} else {
-				if perr := e.psm.UpdateProviderStateAfterFailure("tmdb", extractErrorCode(err), err.Error()); perr != nil {
+				if perr := e.psm.UpdateProviderStateAfterFailure(ProviderIDTMDB, extractErrorCode(err), err.Error()); perr != nil {
 					e.logger.Warn("failed to record TMDB provider state", "error", perr)
 				}
 				e.logger.Warn("TMDB enrichment failed", "title", title, "year", year, "error", err)
 			}
 		} else if m != nil {
 			// Record success
-			if perr := e.psm.UpdateProviderStateAfterSuccess("tmdb"); perr != nil {
+			if perr := e.psm.UpdateProviderStateAfterSuccess(ProviderIDTMDB); perr != nil {
 				e.logger.Warn("failed to record TMDB provider success", "error", perr)
 			}
 			// Accept the result; the strict field set only decides complete vs partial.
 			if e.finaliseAcceptance(m) {
 				// Enrich with Watchmode streaming availability
-				watchReady, werr := e.psm.IsProviderReady("watchmode")
+				watchReady, werr := e.psm.IsProviderReady(ProviderIDWatchmode)
 				if werr != nil {
 					e.logger.Warn("Watchmode provider state check failed", "error", werr)
-				} else if watchReady && e.watchmode != nil && m.TMDBID > 0 {
+				} else if watchReady && e.mayUse(ProviderIDWatchmode) && e.watchmode != nil && m.TMDBID > 0 {
 					if wmResp, err := e.watchmode.SearchByTMDBID(ctx, m.TMDBID); err == nil && wmResp != nil {
 						wmMovie := wmResp.ToMovie()
 						if len(wmMovie.WatchProviders) > 0 {
@@ -124,19 +196,19 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 						if m.Rating == "" && wmMovie.Rating != "" {
 							m.Rating = wmMovie.Rating
 						}
-						m.EnrichmentSources = append(m.EnrichmentSources, "watchmode")
+						m.EnrichmentSources = append(m.EnrichmentSources, ProviderIDWatchmode)
 					} else if err != nil {
 						// Record Watchmode failure
-						if perr := e.psm.UpdateProviderStateAfterFailure("watchmode", extractErrorCode(err), err.Error()); perr != nil {
+						if perr := e.psm.UpdateProviderStateAfterFailure(ProviderIDWatchmode, extractErrorCode(err), err.Error()); perr != nil {
 							e.logger.Warn("failed to record Watchmode provider state", "error", perr)
 						}
 					}
 				}
 				// Enrich with Trakt.tv metadata
-				traktReady, terr := e.psm.IsProviderReady("trakt")
+				traktReady, terr := e.psm.IsProviderReady(ProviderIDTrakt)
 				if terr != nil {
 					e.logger.Warn("Trakt provider state check failed", "error", terr)
-				} else if traktReady && e.trakt != nil && m.TMDBID > 0 {
+				} else if traktReady && e.mayUse(ProviderIDTrakt) && e.trakt != nil && m.TMDBID > 0 {
 					if tm, err := e.trakt.GetMovie(ctx, m.TMDBID); err == nil && tm != nil {
 						tmMovie := tm.ToMovie()
 						// Merge Trakt fields
@@ -152,18 +224,18 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 						if len(tmMovie.Cast) > 0 && len(m.Cast) == 0 {
 							m.Cast = tmMovie.Cast
 						}
-						m.EnrichmentSources = append(m.EnrichmentSources, "trakt")
+						m.EnrichmentSources = append(m.EnrichmentSources, ProviderIDTrakt)
 					} else if err != nil {
-						if perr := e.psm.UpdateProviderStateAfterFailure("trakt", extractErrorCode(err), err.Error()); perr != nil {
+						if perr := e.psm.UpdateProviderStateAfterFailure(ProviderIDTrakt, extractErrorCode(err), err.Error()); perr != nil {
 							e.logger.Warn("failed to record Trakt provider state", "error", perr)
 						}
 					}
 				}
 				// Enrich with Simkl metadata
-				simklReady, serr := e.psm.IsProviderReady("simkl")
+				simklReady, serr := e.psm.IsProviderReady(ProviderIDSimkl)
 				if serr != nil {
 					e.logger.Warn("Simkl provider state check failed", "error", serr)
-				} else if simklReady && e.simkl != nil && m.TMDBID > 0 {
+				} else if simklReady && e.mayUse(ProviderIDSimkl) && e.simkl != nil && m.TMDBID > 0 {
 					if sm, err := e.simkl.SearchMovie(ctx, m.TMDBID); err == nil && sm != nil {
 						smMovie := sm.ToMovie()
 						// Merge Simkl fields
@@ -179,9 +251,9 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 						if len(smMovie.Cast) > 0 && len(m.Cast) == 0 {
 							m.Cast = smMovie.Cast
 						}
-						m.EnrichmentSources = append(m.EnrichmentSources, "simkl")
+						m.EnrichmentSources = append(m.EnrichmentSources, ProviderIDSimkl)
 					} else if err != nil {
-						if perr := e.psm.UpdateProviderStateAfterFailure("simkl", extractErrorCode(err), err.Error()); perr != nil {
+						if perr := e.psm.UpdateProviderStateAfterFailure(ProviderIDSimkl, extractErrorCode(err), err.Error()); perr != nil {
 							e.logger.Warn("failed to record Simkl provider state", "error", perr)
 						}
 					}
@@ -195,28 +267,28 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 	}
 
 	// Stage 2: OMDB fallback (by IMDB ID if available, or title+year)
-	omdbReady, oerr := e.psm.IsProviderReady("omdb")
+	omdbReady, oerr := e.psm.IsProviderReady(ProviderIDOMDB)
 	if oerr != nil {
 		e.logger.Warn("OMDB provider state check failed", "error", oerr)
-	} else if omdbReady && e.omdb != nil && len(e.omdb.apiKeys) > 0 {
+	} else if omdbReady && e.mayUse(ProviderIDOMDB) && e.omdb != nil && len(e.omdb.apiKeys) > 0 {
 		m, err = e.enrichWithOMDB(ctx, m, title, year)
 		if err != nil {
 			lastErr = err
 			if isNotFound(err) {
 				// OMDB answered correctly with no match: healthy, not a failure.
-				if perr := e.psm.UpdateProviderStateAfterSuccess("omdb"); perr != nil {
+				if perr := e.psm.UpdateProviderStateAfterSuccess(ProviderIDOMDB); perr != nil {
 					e.logger.Warn("failed to record OMDB provider state", "error", perr)
 				}
 				e.logger.Warn("OMDB has no match", "title", title, "year", year)
 			} else {
-				if perr := e.psm.UpdateProviderStateAfterFailure("omdb", extractErrorCode(err), err.Error()); perr != nil {
+				if perr := e.psm.UpdateProviderStateAfterFailure(ProviderIDOMDB, extractErrorCode(err), err.Error()); perr != nil {
 					e.logger.Warn("failed to record OMDB provider state", "error", perr)
 				}
 				e.logger.Warn("OMDB enrichment failed", "error", err)
 			}
 		} else if m != nil {
 			if e.finaliseAcceptance(m) {
-				if perr := e.psm.UpdateProviderStateAfterSuccess("omdb"); perr != nil {
+				if perr := e.psm.UpdateProviderStateAfterSuccess(ProviderIDOMDB); perr != nil {
 					e.logger.Warn("failed to record OMDB provider success", "error", perr)
 				}
 				e.enrichArtwork(ctx, m)
@@ -228,10 +300,14 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 	}
 
 	// Stage 3: LLM Disambiguation (only for ambiguous content)
-	llmReady, lerr := e.psm.IsProviderReady("llm")
+	// Stage 3 needs two providers to produce a result: the LLM names a title and TMDB
+	// resolves it (enrichWithLLM calls enrichWithTMDB). The stage is therefore skipped
+	// when an operator has switched either one off, rather than calling a provider they
+	// disabled from inside a stage named after a different one.
+	llmReady, lerr := e.psm.IsProviderReady(ProviderIDLLM)
 	if lerr != nil {
 		e.logger.Warn("LLM provider state check failed", "error", lerr)
-	} else if llmReady && e.llm != nil && parsed.Confidence < e.cfg.MetadataConfidenceThreshold {
+	} else if llmReady && e.mayUse(ProviderIDLLM) && e.mayUse(ProviderIDTMDB) && e.llm != nil && parsed.Confidence < e.cfg.MetadataConfidenceThreshold {
 		m, err = e.enrichWithLLM(ctx, parsed, analysis)
 		if err != nil {
 			lastErr = err
@@ -239,20 +315,20 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 				// The LLM answered; the follow-up TMDB lookup simply has no record
 				// of the title it named. Charging that to the LLM cooled down a
 				// working provider and then skipped it for unrelated files.
-				if perr := e.psm.UpdateProviderStateAfterSuccess("llm"); perr != nil {
+				if perr := e.psm.UpdateProviderStateAfterSuccess(ProviderIDLLM); perr != nil {
 					e.logger.Warn("failed to record LLM provider state", "error", perr)
 				}
 				e.logger.Warn("LLM identified a title TMDB has no record of",
 					"title", title, "year", year)
 			} else {
-				if perr := e.psm.UpdateProviderStateAfterFailure("llm", extractErrorCode(err), err.Error()); perr != nil {
+				if perr := e.psm.UpdateProviderStateAfterFailure(ProviderIDLLM, extractErrorCode(err), err.Error()); perr != nil {
 					e.logger.Warn("failed to record LLM provider state", "error", perr)
 				}
 				e.logger.Warn("LLM enrichment failed", "error", err)
 			}
 		} else if m != nil {
 			if e.finaliseAcceptance(m) {
-				if perr := e.psm.UpdateProviderStateAfterSuccess("llm"); perr != nil {
+				if perr := e.psm.UpdateProviderStateAfterSuccess(ProviderIDLLM); perr != nil {
 					e.logger.Warn("failed to record LLM provider success", "error", perr)
 				}
 				e.enrichArtwork(ctx, m)
@@ -362,7 +438,7 @@ func (e *Enricher) enrichWithTMDB(ctx context.Context, title, year string) (*Mov
 		m.BackdropPath = backdropURL
 	}
 
-	m.EnrichmentSources = append(m.EnrichmentSources, "tmdb")
+	m.EnrichmentSources = append(m.EnrichmentSources, ProviderIDTMDB)
 	m.EnrichmentVersion = 1
 	m.LastEnrichedAt = time.Now().UTC().Format(time.RFC3339)
 
@@ -516,7 +592,7 @@ func (e *Enricher) enrichWithOMDB(ctx context.Context, existing *Movie, title, y
 		m = e.mergeMovies(existing, m)
 	}
 
-	m.EnrichmentSources = append(m.EnrichmentSources, "omdb")
+	m.EnrichmentSources = append(m.EnrichmentSources, ProviderIDOMDB)
 
 	return m, nil
 }
@@ -562,6 +638,9 @@ func (e *Enricher) buildLLMPrompt(parsed *parser.ParsedFilename, analysis *analy
 }
 
 func (e *Enricher) enrichArtwork(ctx context.Context, m *Movie) {
+	if !e.mayUse(ProviderIDFanart) {
+		return
+	}
 	if e.fanart == nil || e.fanart.cfg.APIKey == "" {
 		return
 	}
@@ -671,8 +750,10 @@ func (e *Enricher) validateMovie(m *Movie) bool {
 }
 
 func (e *Enricher) fillMissingFields(ctx context.Context, m *Movie) *Movie {
-	// If we have TMDB ID but missing some fields, try to fetch them
-	if m.TMDBID > 0 {
+	// If we have TMDB ID but missing some fields, try to fetch them. This second TMDB
+	// round trip is a provider call like any other, so it passes the same gate as the
+	// first one instead of slipping past an operator's disable.
+	if m.TMDBID > 0 && e.mayUse(ProviderIDTMDB) {
 		if details, err := e.tmdb.GetMovieDetails(ctx, m.TMDBID); err == nil {
 			// Fill in missing fields from details
 			if m.Plot == "" {

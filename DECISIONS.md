@@ -269,3 +269,148 @@ written there. The repository must also stay free of obtained content, so assets
 never versioned; only `assets/.gitkeep` is.
 
 **Date**: 2026-12-03
+
+## 30. Contract-first providers, with a registry as the only seam
+
+**Decision**: Define provider contracts in a leaf package (`pkg/provider`: identity,
+kind, capability set, health, and one interface per capability) and select
+implementations only through `provider.Registry`. Callers ask for a capability, never
+for a vendor; a caller may import `pkg/provider` and `pkg/sdk` and may not import a
+concrete provider package.
+
+**Rationale**: Before this, the enrichment chain named six vendors inline in eight
+places. Adding, removing or reordering a source meant editing the chain and hoping no
+call site was missed, and no one could answer "what providers does this build have?"
+without reading source. A registry answers that from data. Putting the contracts in a
+leaf package is what makes that answer usable from outside the module: `pkg/sdk` and a
+plugin author can depend on it without inheriting `internal/`, gin, or SQLite.
+
+**Date**: 2026-12-03
+
+## 31. Adapters wrap the existing clients; they do not rewrite them
+
+**Decision**: `internal/providers` wraps the clients already in `internal/metadata`
+(tmdb, omdb, trakt, watchmode, simkl, fanart, llm). The adapters map types and nothing
+else — no retry policy, no fallback decisions, no acceptance rules.
+
+**Rationale**: The clients carry hard-won behaviour: not-found is a healthy answer,
+terminal 4xx takes a 24-hour cooldown, the rate limiter paces at one request, Trakt
+resolves a TMDB id through `/search/tmdb/{id}`, Watchmode needs two calls. Reimplementing
+any of that behind a new interface would have silently discarded it, and the existing
+tests would have kept passing because they exercise the old path. Wrapping means
+enrichment behaviour is unchanged by construction: the chain calls the same clients it
+called before, and the registry describes them rather than replacing them.
+
+**Date**: 2026-12-03
+
+## 32. Capability-based selection, ordered by priority then id
+
+**Decision**: `Registry.ByCapability` returns only enabled providers, sorted by
+`priority` ascending, then `id` ascending. The id tie-break is not cosmetic: it is part
+of the selection contract.
+
+**Rationale**: Selection has to be deterministic. Two providers at priority 40 would
+otherwise be ordered by Go map iteration, so the same configuration could call them in
+different orders on different runs — and the fallback chain's behaviour would differ
+between a scan that enriched a title and one that re-enriched it. Ties now resolve the
+same way everywhere. Defaults are constants in `internal/providers/register.go`
+(tmdb 10 → llm 100) rather than a second priority list in `config.yaml`, so there is one
+source of truth for "which provider runs first", with per-provider operator overrides
+persisted separately.
+
+**Date**: 2026-12-03
+
+## 33. Out-of-process providers speak newline-delimited JSON over a Unix socket
+
+**Decision**: Protocol v1 is one JSON object per line, request/response correlated by an
+integer `id`, over a Unix domain socket. Not gRPC, not HTTP, no TLS, no port.
+
+**Rationale**: The goal is that a third party can add a provider without forking this
+repository, and that a plugin author does not need our module, our language, or our
+dependency tree. JSON lines satisfy that in a few dozen lines of any language, and the
+Unix socket gives filesystem permissions, no port arbitration, and no certificate story
+on a single-tenant host. gRPC would have required protoc plus a generated-code
+distribution problem for every implementer; HTTP would have meant picking a port,
+binding a listener, and inventing an auth story we do not need. What the choice costs is
+paid for explicitly: every line is capped at 1 MiB, every call has a timeout, a response
+whose `id` does not match is a protocol violation with its own error type, and a
+capability the manifest does not declare returns `ErrUnsupported` before any I/O. The
+reusable conformance suite drives a real subprocess over a real socket, so "my plugin
+works" is checkable rather than asserted.
+
+**Date**: 2026-12-03
+
+## 34. The SDK depends only on the standard library
+
+**Decision**: `pkg/sdk` imports the standard library and nothing else. Its response types
+are duplicated from `internal/api/v1` rather than shared.
+
+**Rationale**: An SDK that imports the server would hand every consumer gin, SQLite and
+this service's whole dependency graph, and a consumer that pins an older SDK would be
+forced to upgrade the server framework with it. Duplicating the JSON shapes keeps the
+client honest about what it actually depends on, and the cost — two copies that could
+drift — is paid by tests that pin the wire contract and by `cmd/smoketest`, which runs
+every SDK call against a live instance. `pkg/provider` is on the import allowlist rather
+than used, so a future typed provider surface would not require relaxing the rule.
+Non-2xx responses become `*sdk.APIError` with the status code exposed, so a caller
+branches on 404 instead of matching message text, which matters because the service
+deliberately returns generic messages for internal faults.
+
+**Date**: 2026-12-03
+
+## 35. Nullable `provider_settings` columns mean "no operator override"
+
+**Decision**: `provider_settings(provider_id, enabled, priority, updated_at)` allows
+`enabled` and `priority` to be NULL, and `NULL` means "the operator never set this
+field". Writes are a single idempotent UPSERT whose `COALESCE(excluded.x, stored.x)`
+clauses make a partial update actually partial.
+
+**Rationale**: `enabled = 0` and "the operator never touched this provider" are
+different facts that a `NOT NULL DEFAULT 0` column would conflate: every provider would
+be disabled on first read, or a config default would be silently overridden by a row
+nobody wrote. With NULLs, `Load` applies only the halves that were set and leaves the
+registered default in place — so changing a default priority in code still reaches every
+operator who never overrode it. A settings row with nothing to say is a no-op rather than
+a row of defaults, for the same reason: writing it would claim a choice that was never
+made.
+
+**Date**: 2026-12-03
+
+## 36. Simkl stays registered-disabled, and boots locally against a fixture
+
+**Decision**: Simkl is registered with the other six providers but switched off
+unconditionally, with a reason that names the setting to fix. Its integration is
+verified against a local fixture (`tools/simklfixture` handlers, `cmd/devsimkl` process,
+`docker-compose.dev.yml` profile `simkl-fixture`) instead of the live service.
+
+**Rationale**: The blocking fact is a credential, not a code path: the live API answers
+`{"error":"client_id_failed"}` because the configured Simkl key is byte-identical to
+Trakt's — unrelated application keys. Omitting the provider would have hidden that;
+guessing a key would have moved the failure to scan time. The fixture exists because the
+alternative to a live test is no test, and an integration nobody can run rots silently.
+It serves only the two endpoints the client calls, rejects a bad client id the same way
+the live service does, and labels its records synthetic in their own text — so it can
+prove request shape, redirect-id parsing, and not-found classification without ever being
+mistaken for real metadata.
+
+**Date**: 2026-12-03
+
+## 37. One registry, bridged rather than duplicated
+
+**Decision**: `internal/providerruntime.RegisterDefaults` builds the built-ins through
+`providers.DefaultRegistry` and re-registers them, unchanged, into the caller's
+store-backed registry. Both binaries use it, and `cmd/catalog` turns the registry into
+the `ProviderEnabledFunc` the enricher consults before each provider call.
+
+**Rationale**: Two owners had to be combined and neither could be changed to do it:
+`internal/providers` owns adapter wiring (ids, priorities, the reason a dormant adapter
+reports), while `pkg/provider` owns enablement and takes its store as a constructor
+argument. The alternatives were worse: a registry built without a store reports success
+for a setting it never saved, and two registries disagree about what is enabled. Reading
+the built registry's views and re-registering them means what reaches the caller is
+`DefaultRegistry`'s decision, never a second opinion. The enablement predicate is read on
+every call rather than snapshotted, so `PATCH /api/v1/providers/{id}` or `catalog
+providers disable <id>` changes the next movie with no restart, and a nil registry still
+answers "enabled" so a command without a database keeps the old behaviour.
+
+**Date**: 2026-12-03

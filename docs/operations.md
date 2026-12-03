@@ -423,7 +423,7 @@ is not changed.
 - `provider_state.total_requests` and the three token counters are written by the LLM client only; metadata providers never increment them, so their `total_requests` stays `0`. `total_rate_limits` is never incremented by anything.
 - `provider_events` only receives `state_transition`, `cooldown_start` and `admin_notified`; `cooldown_end`, `test_call`, `test_success` and `test_failure` are declared but never emitted, and nothing enters the `testing` state.
 - Fanart.tv failures are swallowed by `enrichArtwork` and never recorded in `provider_state`, so that provider's health is invisible here.
-- Watchmode, Trakt and Simkl are integrated and wired in, but their requests are answered `404`/`412` as of the last live scan and they contribute no data. Their request contracts are under repair; until then expect them in `auth_failed` after 24 h cooldowns rather than producing fields.
+- Watchmode and Trakt are wired in and issue valid requests (see [api-integration.md](api-integration.md)); Simkl is blocked on a real application key and is registered disabled in the provider registry. Expect Simkl in `auth_failed` for 24 h if it is enabled without one. Fanart.tv health is still invisible here.
 - `scan_logs` is never written, so per-endpoint scan history does not exist in the DB.
 - `logging.*` rotate settings and `scanner.skip_unchanged` are parsed but unused; the DB `scan_state` table is the only change-detection state. `storage.temp_dir` is resolved and exposed but nothing in the binary sets `TMPDIR` from it yet — export it yourself before long scans.
 - Nothing installs a rotating file log handler, so `logging.output` (defaulted under `<base_dir>/logs/`) is advisory only.

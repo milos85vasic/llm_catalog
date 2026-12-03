@@ -4,6 +4,12 @@ Autonomous orchestration log. Single source of truth for the backlog.
 
 Legend: `[ ]` open · `[x]` done · `[~]` in flight · `[!]` resolved-after-blocker
 
+W7–W10 are ticked on the recorded results of the 2026-12-03 cycles logged in
+[WORK_LOG.md](WORK_LOG.md): the clean rebuild finished (`scan complete processed=872
+skipped_disc_internal=4 skipped_unidentified=5`), the local CI gate reported PASS with
+the Phase 1 suite at 27 passed / 0 failed, and the live REST API smoke test is recorded
+as PASSED below.
+
 ## Status
 
 | ID | Workstream | Owner | Status |
@@ -14,11 +20,20 @@ Legend: `[ ]` open · `[x]` done · `[~]` in flight · `[!]` resolved-after-bloc
 | W4 | LLM package tests (44 cases) | agent:llm-tests | [x] |
 | W5 | Assets package tests (45 cases) | agent:assets-tests | [x] |
 | W6 | Documentation sync | agent:docs-sync | [x] |
-| W7 | Full live scan, both SMB endpoints | main | [~] |
-| W8 | DB content audit | main | [ ] |
-| W9 | Live REST API smoke test | main | [ ] |
-| W10 | `test_phase1.sh` end-to-end run | main | [ ] |
+| W7 | Full live scan, both SMB endpoints | main | [x] |
+| W8 | DB content audit | main | [x] |
+| W9 | Live REST API smoke test | main | [x] |
+| W10 | `test_phase1.sh` end-to-end run | main | [x] |
 | W11 | Remove empty leftover dirs | main | [x] |
+| W12 | Provider contracts + registry (`pkg/provider`) | main | [x] |
+| W13 | Built-in adapters + `DefaultRegistry` (`internal/providers`) | main | [x] |
+| W14 | Provider API endpoints + `provider_settings` persistence | main | [x] |
+| W15 | Out-of-process plugin protocol (`pkg/plugin`) | main | [x] |
+| W16 | Typed Go SDK (`pkg/sdk`) + `cmd/smoketest` | main | [x] |
+| W17 | Install an external plugin from configuration | — | [ ] |
+| W18 | Drive enrichment **order** from the registry | — | [ ] |
+| W19 | Run `cmd/smoketest` against a live instance as part of the gate | — | [ ] |
+| W20 | Reconcile `specs/001-…/tasks.md` with what landed (44 boxes unchecked) | — | [ ] |
 
 ## Bugs found and fixed this cycle
 
@@ -338,7 +353,10 @@ Provider health after the hardening: `tmdb`, `omdb`, `llm`, `deepseek-primary` a
 `healthy` with 0 consecutive failures; `trakt`, `watchmode`, `simkl` `auth_failed`
 with a single recorded failure each (contained, not thrashing).
 
-## Active workstreams (parallel agents)
+## Workstreams from the hardening cycle (historical)
+
+These agents ran during the 2026-12-03 hardening cycle and are finished; the table is kept
+as a record of what was delegated, not as a statement of current activity.
 
 | Agent | Scope | Purpose |
 |---|---|---|
@@ -347,14 +365,105 @@ with a single recorded failure each (contained, not thrashing).
 | code-review | read-only | Independent adversarial review of the whole Go codebase |
 | live-verify | read-only | Data-quality audit of the live catalogue + full REST API exercise |
 
+## Provider architecture workstream
+
+Feature spec, plan and task list: `specs/001-provider-sdk-architecture/`.
+
+### Contract-first layer
+- [x] `pkg/provider`: `Identity`, `Kind`, `Capability`, `Health`, `Query`, `Ref`,
+      `Candidate`, `Record`, `Availability`, `Artwork` and one interface per capability
+- [x] `Registry.Register` rejects empty ids, duplicate ids, unknown capabilities, and
+      capabilities declared but not implemented (`Implements`) — 16 cases in
+      `pkg/provider/registry_test.go`
+- [x] `ByCapability` returns enabled providers ordered by `priority` then `id`,
+      deterministic across calls (`TestByCapability_IsDeterministicAcrossCalls`)
+- [x] `SetEnabled`/`SetPriority` persist before mutating memory, and a store failure
+      leaves memory untouched (`TestSetEnabled_StoreFailureLeavesMemoryUntouched`)
+- [x] `Load` applies persisted overrides and ignores ids no longer in the build
+- [x] Concurrent register/enable/select is race-safe
+      (`TestRegistry_ConcurrentRegisterEnableAndSelect`)
+
+### Built-in providers
+- [x] Seven adapters wrapping the existing `internal/metadata` clients, mapping types only
+- [x] `DefaultRegistry(cfg, healthFn, …)` with priority constants 10/20/30/40/50/60/100
+- [x] A provider whose config cannot reach it is registered disabled with an actionable
+      reason, not omitted
+- [x] Simkl registered disabled unconditionally with a reason naming the setting to fix
+- [x] Same-`Config` wiring, incl. the LLM chat executor option — 16 cases in
+      `internal/providers/register_test.go`
+
+### Runtime wiring
+- [x] `internal/providerruntime.RegisterDefaults` re-registers the built-ins into the
+      store-backed registry — 7 cases in `internal/providerruntime/registry_test.go`
+- [x] `cmd/api-gin` registers the seven built-ins and loads overrides before serving
+- [x] `cmd/catalog` builds the same registry and installs
+      `enricher.SetProviderEnabled(providerruntime.EnabledFunc(registry))` —
+      3 cases in `internal/metadata/enrichment_gate_test.go`
+- [x] `catalog providers list|enable|disable|priority`
+- [ ] Enrichment **order** read from `Registry.ByCapability` instead of hard-coded stages
+
+### HTTP + persistence
+- [x] `GET /api/v1/providers` (enabled and disabled, ordered priority then id)
+- [x] `GET /api/v1/providers/{id}` — unknown id is a 404
+- [x] `PATCH /api/v1/providers/{id}` — `enabled` and/or `priority`, 400 on a body with
+      neither, 500 and no in-memory change when the write fails
+- [x] `health.reason` never empty for an unusable provider
+- [x] Additive only: `/health` and `/api/v1/provider-states` keep their shapes
+- [x] 13 handler cases in `internal/api/v1/providers_test.go`
+- [x] `provider_settings` with nullable `enabled`/`priority`, idempotent UPSERT and
+      partial-update `COALESCE` — 9 cases in `internal/db/provider_settings_test.go`
+
+### Out-of-process providers
+- [x] Protocol v1: newline-delimited JSON over a Unix socket, 1 MiB line cap, per-call
+      timeout, protocol-violation and `ErrUnsupported` error types
+- [x] `plugin.Client` presents a socket-backed provider as `provider.Provider`
+- [x] Reference `plugin.Serve` server
+- [x] Reusable `plugin.ConformanceSuite`, run against a compiled plugin subprocess over a
+      real socket, including hostile cases (id mismatch, oversized line, hung call,
+      absent socket)
+- [ ] A configuration key and loader that install an external provider, and list it as
+      `source: external` in the API (FR-008)
+- [ ] Gating plugin results through the same acceptance rules as built-ins — those rules
+      live in `internal/metadata` and do not consume `pkg/provider` providers today
+
+### SDK
+- [x] `sdk.New` + `Movies`, `Versions`, `Providers`, `Assets` services; `*APIError` with
+      a status code and `IsNotFound`
+- [x] 45 cases: 42 wire-level `sdk_test.go` cases against `httptest` servers, plus the
+      import-scope check in `doc_test.go`
+- [x] `cmd/smoketest` exercises every SDK call against a running instance
+- [ ] `cmd/smoketest` wired into a gate (needs a live server + populated catalogue), and a
+      recorded live PASS in the work log
+
+### Simkl
+- [x] `tools/simklfixture` handlers + `cmd/devsimkl` process
+- [x] `docker-compose.dev.yml` profile `simkl-fixture`, loopback-bound, with a healthcheck
+- [x] Real `SimklClient` driven against the fixture: resolve, fetch, healthy no-match,
+      rejected credential — 3 cases in `internal/metadata/simkl_fixture_test.go`
+- [x] `docs/providers/simkl.md` with the operator procedure and the local-boot steps
+- [ ] Live success against `api.simkl.com` — blocked on a real Simkl application key
+      (operator action)
+
+### Specification tooling
+- [x] SpecKit 1.0.7 initialised: `.specify/` (constitution at
+      `.specify/memory/constitution.md`) and `.claude/skills/speckit-*`
+- [x] SuperSpec extension v1.0.2 with `speckit.superspec.{status,brainstorm,tasks,execute,review}`
+- [x] `specs/001-provider-sdk-architecture/{spec,plan,tasks}.md`
+- [ ] `tasks.md` still shows 44 unchecked boxes for work that has landed; reconcile it
+
 ## Known gaps (honest)
 
-- `trakt`, `watchmode` and `simkl` currently contribute **no data**: their request
-  contracts return 404/412 and an agent is correcting them. They are contained so
-  they cost nothing, but they are not yet useful.
-- `fcm-router` (the free-model LLM fallback) points at `localhost:19280`, which is
-  not running on this host; it stays in cooldown. DeepSeek is unaffected.
+- `trakt` and `watchmode` contribute data (both issued valid requests at the last live
+  scan); `simkl` is blocked on a real application key, not on code. Fanart.tv artwork is
+  fetched but never records provider health.
+- `fcm-router` (the free-model LLM fallback) points at `localhost:19280`, which is not
+  running on this host; it stays in cooldown. DeepSeek is unaffected.
 - Phase 2 clients do not exist. FTP/NFS/HTTPS/WebDAV endpoints are future work.
+- No process loads an out-of-tree provider from configuration: `pkg/plugin` is a tested
+  library with no caller.
+- Registry priority is persisted and visible but not obeyed by a scan — only enablement
+  crosses into enrichment today.
+
 
 ## Independent review cycle — findings and disposition
 

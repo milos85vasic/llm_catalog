@@ -1,6 +1,8 @@
 # LLM Movie Catalog Utility
 
-A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans SMB movie libraries, analyses every video with ffprobe over a loopback HTTP server, detects movies, enriches metadata via TMDB and OMDB, generates locally rendered covers and thumbnails, and persists to SQLite. Fanart.tv, Watchmode, Trakt and Simkl are integrated as additive merges but are **not** contributing data today — their request contracts are under repair (see [Known gaps](#known-gaps)). LLM (DeepSeek first) is used only for ambiguous content via a strictly sequential, quality-ordered provider chain.
+A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans SMB movie libraries, analyses every video with ffprobe over a loopback HTTP server, detects movies, enriches metadata via TMDB and OMDB, generates locally rendered covers and thumbnails, and persists to SQLite. Fanart.tv, Watchmode and Trakt are integrated as additive merges and contributed data at the last live scan; Simkl is blocked on a credential, not on code (see [docs/providers/simkl.md](docs/providers/simkl.md)). LLM (DeepSeek first) is used only for ambiguous content via a strictly sequential, quality-ordered provider chain.
+
+Providers are also expressed as registered objects behind a contract package (`pkg/provider`), inspectable and switchable over the HTTP API, and the whole API has a typed Go client (`pkg/sdk`). See [Provider Architecture and SDK](#provider-architecture-and-sdk).
 
 ## Architecture
 
@@ -16,6 +18,7 @@ llm_catalog/
 ├── cmd/catalog/main.go   # Go binary entry point (CLI scanner)
 ├── cmd/api-gin/main.go   # Canonical REST API server (Gin Gonic, h2c HTTP/2)
 ├── cmd/api/main.go       # Legacy net/http API server (no /v1 prefix)
+├── cmd/devsimkl/main.go  # Simkl fixture process (development only)
 ├── catalog               # Built CLI binary at repo root (git-ignored)
 ├── bin/catalog           # Optional build output location (git-ignored)
 ├── bin/api               # Optional build output location (git-ignored)
@@ -31,6 +34,9 @@ llm_catalog/
 │   ├── architecture.md
 │   ├── api-integration.md
 │   ├── operations.md
+│   ├── providers/
+│   │   ├── architecture.md   # Provider contracts, registry, plugin protocol, SDK
+│   │   └── simkl.md          # Simkl deferral and the local fixture procedure
 │   └── superpowers/
 │       ├── plans/
 │       │   └── 2026-12-03-comprehensive-movie-catalog-fix.md
@@ -38,6 +44,11 @@ llm_catalog/
 │           ├── 2026-01-XX-movie-catalog-design.md
 │           ├── 2026-12-03-comprehensive-movie-catalog-fix-design.md
 │           └── 2026-12-03-provider-cooldown-retry-system-design.md
+├── pkg/
+│   ├── provider/         # Provider contracts + Registry (no vendors, no I/O)
+│   ├── plugin/           # Out-of-process provider protocol v1: client, reference server, conformance suite
+│   └── sdk/              # Typed Go client for the HTTP API (standard library only)
+├── tools/simklfixture/   # Importable Simkl fixture handlers (development only)
 ├── internal/
 │   ├── config/           # YAML config loading + validation
 │   ├── db/               # SQLite schema + CRUD + migration (transactions)
@@ -48,6 +59,7 @@ llm_catalog/
 │   ├── analyzer/         # Video file analysis via ffprobe
 │   ├── parser/           # Filename parsing (titles, years, quality, source, codec)
 │   ├── smb/              # go-smb2 SMB client
+│   ├── providers/        # Built-in provider adapters wrapping internal/metadata + DefaultRegistry
 │   └── api/v1/           # REST API handlers (Gin Gonic)
 ```
 
@@ -68,7 +80,9 @@ llm_catalog/
 | Per-stream rows | `video_streams`: one row per video/audio/subtitle stream per version |
 | Provider health + audit | `provider_state` (states, cooldown, backoff, cumulative counters) and `provider_events` (audit log) |
 | TMDB primary, OMDB fallback | `internal/metadata` `Enricher.Enrich` stages 1–3 |
-| Additive providers: Fanart.tv, Watchmode, Trakt, Simkl | Merged onto an accepted TMDB result: artwork, streaming availability, ratings. Integrated, but their request contracts are under repair and they return 404/412 today |
+| Additive providers: Fanart.tv, Watchmode, Trakt, Simkl | Merged onto an accepted TMDB result: artwork, streaming availability, ratings. Trakt and Watchmode issue valid requests and contributed data at the last live scan; Simkl is registered disabled and needs a real app key |
+| Provider registry | `pkg/provider.Registry`: capability-based selection (priority asc, then id asc), enable/disable and priority persisted in `provider_settings`, overrides loaded at startup |
+| Provider API + SDK | `GET/PATCH /api/v1/providers[/{id}]`, and `pkg/sdk` (stdlib only) as a typed client for every endpoint |
 | Assets under `assets/`, **never** git-versioned | `.gitignore` covers `assets/*` (keeps `assets/.gitkeep`); `internal/assets` regenerates them |
 | Configs git-ignored + `.example` templates | `.gitignore` ignores `config.yaml`, `llm.yaml` |
 | Concurrency | Bounded worker pool for file processing (`scanner.worker_count`, default 8) plus a listing semaphore (`endpoint.max_concurrent_listings`, default 8). `root_division_depth` only adds extra producer roots to that same pipeline |
@@ -77,7 +91,7 @@ llm_catalog/
 | Processing status tracking | `processing_status` column on `movie_versions`: created `pending`, flipped to `complete` in the same transaction that writes its streams/assets/subtitles, so a half-built version is retried rather than trusted |
 | Enrichment status tracking | `enrichment_status` column on `movies`: `acceptMovie` decides acceptance, `validateMovie` only decides `complete` vs `partial` |
 | Individual movie re-processing | `POST /api/v1/movies/{id}/reprocess` REST endpoint |
-| Full REST API | Gin Gonic over cleartext HTTP/2 (h2c), 12 routes |
+| Full REST API | Gin Gonic over cleartext HTTP/2 (h2c), 15 routes |
 | Frame extraction | ffmpeg reads the film through the same loopback Range server — no download, no size guard. It samples a bounded opening window (10 frames inside the first ≤120 s of runtime) |
 
 ## Historical Scan Snapshot (2026-12-02)
@@ -100,7 +114,7 @@ Enrichment state observed at that time:
 - **TMDB**: primary provider, working
 - **OMDB**: working, two keys configured
 - **Fanart.tv**, **Watchmode**: not exercised (no API key at the time)
-- **Trakt.tv**, **Simkl**: compiled into the chain but not answering usable requests — the same 404/412 contract failures seen on later scans, so they never contributed a field
+- **Trakt.tv**, **Simkl**: compiled into the chain but not answering usable requests at that time; the Trakt request headers and the Simkl/Trakt key mix-up were fixed later (see [docs/providers/simkl.md](docs/providers/simkl.md))
 - **LLM**: every provider returned 401/404 with placeholder keys
 
 ### Known Issues
@@ -294,13 +308,49 @@ There is no size limit, for analysis or for frames. Both paths go through the lo
 | GET | `/api/v1/covers/{movie_id}` | Get cover image (original size) |
 | GET | `/api/v1/artwork/{movie_id}/{type}` | Get artwork (logo, clearart, discart) |
 | POST | `/api/v1/movies/{id}/reprocess` | Re-process individual movie from clean slate |
+| GET | `/api/v1/providers` | Every registered provider, enabled or not, ordered by priority then id |
+| GET | `/api/v1/providers/{id}` | One provider; unknown id is a 404 |
+| PATCH | `/api/v1/providers/{id}` | Set `enabled` and/or `priority`; persisted before the in-memory change |
+
+## Provider Architecture and SDK
+
+A caller asks for a *capability*, never for a vendor. Three layers, in dependency order:
+
+| Layer | Package | Holds |
+| --- | --- | --- |
+| Contracts | `pkg/provider` | `Identity`, `Kind`, `Capability`, `Health`, `Query`, `Ref`, `Candidate`, `Record`, `Artwork`, the five capability interfaces, `Registry` |
+| Built-ins | `internal/providers` | Adapters over the existing `internal/metadata` clients, plus `DefaultRegistry(cfg, healthFn, …)` |
+| External | `pkg/plugin` | Protocol v1 (newline-delimited JSON over a Unix socket), client adapter, reference server, reusable conformance suite |
+
+`Registry.Register` refuses an empty id, a duplicate id, an unknown capability, and a capability the provider declares but does not implement. `Registry.ByCapability` returns only **enabled** providers, ordered by `priority` ascending then `id` ascending, so the same configuration always produces the same call sequence. Priority defaults are constants in `internal/providers/register.go` (`tmdb` 10, `omdb` 20, `trakt` 30, `watchmode` 40, `simkl` 50, `fanart` 60, `llm` 100); an operator override is persisted in the `provider_settings` table, whose nullable `enabled`/`priority` columns mean "no override here".
+
+`pkg/sdk` is a typed client for the whole HTTP API. Its implementation imports nothing but the standard library (no web framework, no `internal/` packages; `pkg/provider` is permitted by its import-scope test but unused today):
+
+```go
+client, err := sdk.New("http://127.0.0.1:8080")
+if err != nil {
+	return err
+}
+
+providers, err := client.Providers().List(ctx)
+for _, p := range providers.Providers {
+	fmt.Printf("%s enabled=%t priority=%d health=%s\n", p.ID, p.Enabled, p.Priority, p.Health.State)
+}
+
+movie, err := client.Movies().Get(ctx, 123)
+if sdk.IsNotFound(err) {
+	return nil // no such movie
+}
+```
+
+Status, stated precisely: the contracts, the registry, the seven built-in adapters, the plugin protocol and the SDK are implemented and covered by tests (`pkg/provider`, `internal/providers`, `internal/providerruntime`, `pkg/plugin`, `pkg/sdk`, `internal/api/v1`, `internal/db`). Both binaries wire it: `cmd/api-gin` registers the seven built-ins before serving the provider endpoints, and `cmd/catalog` installs `enricher.SetProviderEnabled(providerruntime.EnabledFunc(registry))` so `PATCH /api/v1/providers/{id}` or `./catalog-scan providers disable <id>` changes what the next enriched movie does, with no restart. A provider the build cannot reach is registered **disabled with a reason** rather than omitted, so `GET /api/v1/providers` tells the truth about what is missing. What is not done: no process loads an out-of-tree provider from configuration, so `pkg/plugin` is a library without a caller. Tracked in [MASTER_TODO.md](MASTER_TODO.md).
 
 ## Multi-Provider Metadata Chain
 
 `Enricher.Enrich` (`internal/metadata/enricher.go`) has three real stages. Only the first two are fallbacks; the rest are additive merges performed *after* an accepted TMDB result.
 
 1. **TMDB** (stage 1) — canonical title, poster, backdrop, cast, crew, genres, runtime. Result must pass `acceptMovie`.
-   - On success, the following are merged onto the same record: **Watchmode** (streaming providers, release date, runtime, rating), **Trakt.tv** (rating, longer plot, genres, cast), **Simkl** (rating, plot, genres, cast), **Fanart.tv** (logo, clearart, discart). Each merge is skipped while its provider is in cooldown or `auth_failed`. All four are *integrated* but not productive right now: their requests are answered 404/412, so they contribute no fields (see [Known gaps](#known-gaps)).
+   - On success, the following are merged onto the same record: **Watchmode** (streaming providers, release date, runtime, rating), **Trakt.tv** (rating, longer plot, genres, cast), **Simkl** (rating, plot, genres, cast), **Fanart.tv** (logo, clearart, discart). Each merge is skipped while its provider is in cooldown or `auth_failed`. Watchmode (two calls: `/v1/search/` then `/v1/title/{id}/details/`) and Trakt (`/search/tmdb/{id}?type=movie`, since a TMDB id is not a Trakt id) issued valid requests at the last live scan and contributed data; Simkl still needs a real application key (see [docs/providers/simkl.md](docs/providers/simkl.md)).
 2. **OMDB** (stage 2) — fallback when TMDB is unavailable, has no match, or its result fails acceptance. Looks up by IMDb ID first, then title + year.
 3. **LLM** (stage 3) — fallback when stages 1–2 both fail **and** the filename parse confidence is below `scanner.metadata_confidence_threshold`. The title the LLM names is resolved through TMDB, so stage 3 can only succeed when TMDB has that record.
 
@@ -361,6 +411,8 @@ All covers downloaded at TMDB `original` size (typically 2000x3000+ pixels) suit
 | [docs/architecture.md](docs/architecture.md) | System architecture, concurrency, DB schema |
 | [docs/api-integration.md](docs/api-integration.md) | All API providers, endpoints, rate limits |
 | [docs/operations.md](docs/operations.md) | Operational procedures, scanning, recovery, local CI |
+| [docs/providers/architecture.md](docs/providers/architecture.md) | Provider contracts, registry selection rules, plugin protocol, SDK |
+| [docs/providers/simkl.md](docs/providers/simkl.md) | why Simkl is deferred, and how to run it locally against the fixture |
 | [docs/superpowers/specs/2026-01-XX-movie-catalog-design.md](docs/superpowers/specs/2026-01-XX-movie-catalog-design.md) | Original design spec |
 | [docs/superpowers/specs/2026-12-03-comprehensive-movie-catalog-fix-design.md](docs/superpowers/specs/2026-12-03-comprehensive-movie-catalog-fix-design.md) | Comprehensive fix design |
 | [docs/superpowers/plans/2026-12-03-comprehensive-movie-catalog-fix.md](docs/superpowers/plans/2026-12-03-comprehensive-movie-catalog-fix.md) | Implementation plan |
@@ -400,7 +452,9 @@ Two gates, in this order (both in `internal/metadata/enricher.go`).
 
 These are behaviours the code does not implement today, listed so the docs do not overpromise:
 
-- **Watchmode, Trakt and Simkl are integrated but unproductive.** As of the last live scan their requests are answered `404`/`412` and they contribute no data; an agent is repairing their request contracts. The code paths, gating and merge logic exist — the wire requests do not yet satisfy each API. Fanart.tv never records provider health at all, so a failing Fanart call is invisible in `provider_state`.
+- **External providers are not loaded from configuration.** `pkg/plugin` implements protocol v1, a client, a reference server and a conformance suite, and its tests drive a real plugin subprocess over a real socket, but nothing in a binary reads a plugin socket path, so an out-of-tree provider cannot be installed today.
+- **`pkg/sdk` is not yet exercised against a live service in CI.** It has 42 wire-level cases in `sdk_test.go` against `httptest` servers emitting the handlers' JSON, plus 3 import-scope cases in `doc_test.go`, and `cmd/smoketest`, which runs every SDK call against a running instance and reports PASS/FAIL per call. That runner exists but is not part of `make ci` (it needs a live server and a populated catalogue).
+- **Simkl needs a real application key** (operator action); its live API answers `{"error":"client_id_failed"}` for the configured id. Fanart.tv never records provider health at all, so a failing Fanart call is invisible in `provider_state`.
 - `provider_events` only ever receives `state_transition`, `cooldown_start` and `admin_notified`. `cooldown_end`, `test_call`, `test_success` and `test_failure` are declared but never written: the test-call helpers (`CanAttemptTestCall`, `UpdateProviderStateAfterTestCall`) have no callers, so the `testing` state is also never entered.
 - `provider_state.total_requests`, `total_tokens`, `total_prompt_tokens` and `total_completion_tokens` are written by the LLM client only (`recordTokenUsage`). The metadata clients never touch them, so a metadata provider's `total_requests` stays `0` no matter how many lookups it served. `total_rate_limits` is never incremented by anything.
 - `tmdb.enable_omdb_fallback` is parsed but never read: stage 2 runs whenever OMDB has a configured key, regardless of the flag.
