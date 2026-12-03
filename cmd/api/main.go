@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -95,7 +97,10 @@ func main() {
 }
 
 func openDB(path string) (*sql.DB, error) {
-	dsn := path + "?_journal_mode=WAL&_foreign_keys=on"
+	// busy_timeout matters here: this server only reads, but a catalogue scan may
+	// be writing at the same time, and without it every concurrent read fails
+	// with SQLITE_BUSY and surfaces as an HTTP 500.
+	dsn := path + "?_journal_mode=WAL&_foreign_keys=on&_pragma=busy_timeout(10000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -479,6 +484,14 @@ func (s *APIServer) handleCover(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.cacheMu.Lock()
+		// Keep the resize cache bounded: it was an unbounded map, so every distinct
+		// (version, size) pair a client asked for stayed resident forever.
+		if len(s.cache) >= maxResizeCacheEntries {
+			for k := range s.cache {
+				delete(s.cache, k)
+				break
+			}
+		}
 		s.cache[cacheKey] = resized
 		s.cacheMu.Unlock()
 		s.serveImage(w, resized, "image/jpeg")
@@ -527,14 +540,28 @@ func (s *APIServer) handleThumbnail(w http.ResponseWriter, r *http.Request) {
 }
 
 // resizeCover uses ffmpeg to resize a cover image to a given width.
+// maxCoverWidth caps a requested cover width. Without it, ?size=w100000 asked
+// ffmpeg to upscale a poster to 100000px wide and buffered the result in memory,
+// so a handful of requests could exhaust RAM.
+const maxCoverWidth = 2000
+
+// maxResizeCacheEntries bounds the in-memory resize cache.
+const maxResizeCacheEntries = 256
+
 func (s *APIServer) resizeCover(coverPath, size string) ([]byte, error) {
 	widthStr := strings.TrimPrefix(size, "w")
 	width, err := strconv.Atoi(widthStr)
 	if err != nil {
 		return nil, fmt.Errorf("invalid size %q: %w", size, err)
 	}
+	if width < 16 || width > maxCoverWidth {
+		return nil, fmt.Errorf("invalid size %q: width must be between 16 and %d", size, maxCoverWidth)
+	}
 
-	cmd := exec.Command("ffmpeg",
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "ffmpeg",
 		"-v", "error",
 		"-i", coverPath,
 		"-vf", fmt.Sprintf("scale=%d:-1", width),

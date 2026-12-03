@@ -1,6 +1,7 @@
 package assets
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,13 @@ import (
 	"time"
 
 	"llm-catalog/internal/config"
+)
+
+const (
+	// frameExtractionTimeout bounds one ffmpeg frame-extraction run.
+	frameExtractionTimeout = 5 * time.Minute
+	// thumbnailScaleTimeout bounds one ffmpeg thumbnail resize.
+	thumbnailScaleTimeout = 1 * time.Minute
 )
 
 // AssetType describes the kind of generated asset.
@@ -186,6 +194,12 @@ func (m *Manager) GenerateFrames(versionID int, videoPath string) ([]string, err
 		return nil, fmt.Errorf("create frames dir: %w", err)
 	}
 
+	// Bound the subprocess: ffmpeg reads the film over a loopback HTTP server that
+	// is backed by an SMB handle, and an SMB stall would otherwise hang the child
+	// and the scan worker forever, with no way to cancel it.
+	ctx, cancel := context.WithTimeout(context.Background(), frameExtractionTimeout)
+	defer cancel()
+
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		slog.Warn("ffmpeg not available; skipping frame extraction")
 		return nil, nil
@@ -204,7 +218,7 @@ func (m *Manager) GenerateFrames(versionID int, videoPath string) ([]string, err
 	}
 
 	outputPattern := filepath.Join(frameDir, "frame_%03d.jpg")
-	cmd := exec.Command("ffmpeg", frameSamplerArgs(videoPath, outputPattern, frames, windowSeconds, rate)...)
+	cmd := exec.CommandContext(ctx, "ffmpeg", frameSamplerArgs(videoPath, outputPattern, frames, windowSeconds, rate)...)
 
 	if out, err := cmd.CombinedOutput(); err != nil {
 		slog.Warn("ffmpeg frame extraction failed", "video", videoPath, "output", string(out))
@@ -246,7 +260,10 @@ func frameSamplerArgs(videoPath, outputPattern string, frames, windowSeconds int
 }
 
 func (m *Manager) scaleWithFFmpeg(input, output string, height int) error {
-	cmd := exec.Command(
+	ctx, cancel := context.WithTimeout(context.Background(), thumbnailScaleTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx,
 		"ffmpeg", "-y",
 		"-i", input,
 		"-vf", fmt.Sprintf("scale=-2:%d", height),

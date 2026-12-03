@@ -1141,7 +1141,19 @@ func (s *Scanner) enrichMovie(ctx context.Context, parsed *parser.ParsedFilename
 	return s.meta.Enrich(ctx, parsed, analysis)
 }
 
-func (s *Scanner) posterURL(posterPath string, size string) string {
+func (s *Scanner) posterURL(posterPath, size string) string {
+	// Idempotent: PosterPath may already be a fully-qualified URL.
+	//
+	// enrichArtwork stores GetBestPosterURL's output, which is
+	// "https://image.tmdb.org/t/p/original/x.jpg". Blindly prefixing that again
+	// produced ".../t/p/originalhttps://image.tmdb.org/t/p/original/x.jpg", which
+	// 404s — silently losing cover art for every film enriched that way.
+	if strings.HasPrefix(posterPath, "http://") || strings.HasPrefix(posterPath, "https://") {
+		return posterPath
+	}
+	if posterPath == "" {
+		return ""
+	}
 	return "https://image.tmdb.org/t/p/" + size + posterPath
 }
 

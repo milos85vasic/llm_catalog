@@ -1196,3 +1196,27 @@ func TestEnqueueSkipsUnidentifiable(t *testing.T) {
 		t.Fatalf("skip counts after a valid file = %d/%d, want 3/3", discSkipped, unidentifiedSkipped)
 	}
 }
+
+// TestPosterURL_IsIdempotent is the regression test for a live cover-art outage.
+// enrichArtwork stores GetBestPosterURL's fully-qualified URL in movies.poster_path,
+// and posterURL() then prefixed it again, producing
+// ".../t/p/originalhttps://image.tmdb.org/t/p/original/x.jpg" — a 404 for every
+// film enriched that way (14 logged failures, and those movies had no cover).
+func TestPosterURL_IsIdempotent(t *testing.T) {
+	s := &Scanner{}
+
+	full := "https://image.tmdb.org/t/p/original/abc123.jpg"
+	if got := s.posterURL(full, "original"); got != full {
+		t.Errorf("full URL was re-prefixed: got %q, want %q", got, full)
+	}
+
+	relative := "/abc123.jpg"
+	want := "https://image.tmdb.org/t/p/original/abc123.jpg"
+	if got := s.posterURL(relative, "original"); got != want {
+		t.Errorf("relative path: got %q, want %q", got, want)
+	}
+
+	if got := s.posterURL("", "original"); got != "" {
+		t.Errorf("empty path: got %q, want empty", got)
+	}
+}

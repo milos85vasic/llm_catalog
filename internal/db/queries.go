@@ -111,6 +111,12 @@ type SubtitleRow struct {
 }
 
 // UpsertMovieTx inserts or updates a canonical movie within an existing transaction.
+// UpsertMovieTx inserts or updates a canonical movie row.
+//
+// It deliberately does NOT touch total_versions: that value is derived from
+// movie_versions by RefreshTotalVersionsTx inside the same transaction that
+// writes the version. Incrementing it here as well inflated the counter whenever
+// the version write failed, and double-counted on every rescan.
 func UpsertMovieTx(tx *sql.Tx, m MovieRow) (int64, error) {
 	ts := now()
 
@@ -157,7 +163,7 @@ func UpsertMovieTx(tx *sql.Tx, m MovieRow) (int64, error) {
 		`UPDATE movies SET year=COALESCE(?, year), tmdb_id=COALESCE(?, tmdb_id), imdb_id=COALESCE(?, imdb_id),
 			plot=COALESCE(?, plot), language=COALESCE(?, language), actors=COALESCE(?, actors),
 			score_imdb=COALESCE(?, score_imdb), score_rotten_tomatoes=COALESCE(?, score_rotten_tomatoes),
-			total_versions = total_versions + 1, updated_at=?
+			updated_at=?
 		 WHERE id = ?`,
 		m.Year, m.TMDBID, m.IMDBID, m.Plot, m.Language, m.Actors,
 		m.ScoreIMDB, m.ScoreRottenTomatoes, ts, existingID,
