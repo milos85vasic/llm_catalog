@@ -90,3 +90,7 @@ vendor/
 
 # macOS
 ._*
+
+# SpecKit extension installed by 'specify extension add'; it is a nested git repo and is
+# reproducible from the SuperSpec source, so it is not vendored into this repository.
+.specify/extensions/superspec
