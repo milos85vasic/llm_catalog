@@ -498,3 +498,119 @@ func TestProcessingStatus_OnlyCompleteAfterPhase3(t *testing.T) {
 		t.Errorf("status = %q, want complete", status)
 	}
 }
+
+// TestInsertVersionTx_PersistsAnalysisMetadata guards a silent data loss bug: the
+// scanner populated AnalysisVersion and AnalyzedAt, but neither InsertVersionTx
+// nor InsertVersion listed those columns, so all 886 versions in a live catalogue
+// had analyzed_at NULL — the analysis provenance was dropped on the floor.
+func TestInsertVersionTx_PersistsAnalysisMetadata(t *testing.T) {
+	database, err := Open(filepath.Join(t.TempDir(), "analysis.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+	if err := Migrate(database); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	const analyzedAt = "2026-12-03T15:04:05Z"
+
+	tx, err := database.Begin()
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	movieID, err := UpsertMovieTx(tx, MovieRow{CanonicalTitle: "Analyzed Film", Year: 2020})
+	if err != nil {
+		t.Fatalf("UpsertMovieTx: %v", err)
+	}
+	versionID, err := InsertVersionTx(tx, VersionRow{
+		MovieID:          movieID,
+		EndpointID:       "synology-home",
+		DirectoryPath:    "/Филмови/Analyzed",
+		FilePath:         "/Филмови/Analyzed/movie.mkv",
+		RemoteURL:        "smb://host/share/movie.mkv",
+		Quality:          "1080p",
+		VideoResolution:  "1920x800",
+		AnalysisVersion:  1,
+		AnalyzedAt:       analyzedAt,
+		Fingerprint:      "fp-analysis",
+		ProcessingStatus: "complete",
+	})
+	if err != nil {
+		t.Fatalf("InsertVersionTx: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	var gotAt string
+	var gotVersion int
+	if err := database.QueryRow(
+		`SELECT COALESCE(analyzed_at, ''), COALESCE(analysis_version, 0) FROM movie_versions WHERE id = ?`,
+		versionID,
+	).Scan(&gotAt, &gotVersion); err != nil {
+		t.Fatalf("query analysis metadata: %v", err)
+	}
+	if gotAt != analyzedAt {
+		t.Errorf("analyzed_at = %q, want %q (it was silently dropped before)", gotAt, analyzedAt)
+	}
+	if gotVersion != 1 {
+		t.Errorf("analysis_version = %d, want 1", gotVersion)
+	}
+}
+
+// TestInsertVersion_PersistsAnalysisMetadata covers the non-transactional path too.
+func TestInsertVersion_PersistsAnalysisMetadata(t *testing.T) {
+	database, err := Open(filepath.Join(t.TempDir(), "analysis_notx.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+	if err := Migrate(database); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	tx, err := database.Begin()
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	movieID, err := UpsertMovieTx(tx, MovieRow{CanonicalTitle: "Analyzed Film 2", Year: 2021})
+	if err != nil {
+		t.Fatalf("UpsertMovieTx: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	const analyzedAt = "2026-12-03T16:00:00Z"
+	versionID, err := InsertVersion(database, VersionRow{
+		MovieID:          movieID,
+		EndpointID:       "synology-home",
+		DirectoryPath:    "/Филмови/Analyzed2",
+		FilePath:         "/Филмови/Analyzed2/movie.mkv",
+		RemoteURL:        "smb://host/share/movie.mkv",
+		Quality:          "1080p",
+		AnalysisVersion:  2,
+		AnalyzedAt:       analyzedAt,
+		Fingerprint:      "fp-analysis-2",
+		ProcessingStatus: "complete",
+	})
+	if err != nil {
+		t.Fatalf("InsertVersion: %v", err)
+	}
+
+	var gotAt string
+	var gotVersion int
+	if err := database.QueryRow(
+		`SELECT COALESCE(analyzed_at, ''), COALESCE(analysis_version, 0) FROM movie_versions WHERE id = ?`,
+		versionID,
+	).Scan(&gotAt, &gotVersion); err != nil {
+		t.Fatalf("query analysis metadata: %v", err)
+	}
+	if gotAt != analyzedAt {
+		t.Errorf("analyzed_at = %q, want %q", gotAt, analyzedAt)
+	}
+	if gotVersion != 2 {
+		t.Errorf("analysis_version = %d, want 2", gotVersion)
+	}
+}

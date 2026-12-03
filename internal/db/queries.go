@@ -177,14 +177,15 @@ func InsertVersionTx(tx *sql.Tx, v VersionRow) (int64, error) {
 			thumbnail_high_path, frame_paths, video_codec, video_profile, video_bitrate,
 			video_framerate, video_resolution, video_hdr, video_colorspace, video_chroma,
 			audio_tracks, subtitle_tracks, chapters, container_format, overall_bitrate,
-			duration_seconds, fingerprint, processing_status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			duration_seconds, analysis_version, analyzed_at, fingerprint, processing_status,
+			created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.MovieID, v.EndpointID, v.DirectoryPath, v.FilePath, v.RemoteURL, v.Quality,
 		v.QualityLabel, v.QualityScore, v.SubtitleLanguages, v.CoverPath, v.ThumbnailLowPath,
 		v.ThumbnailHighPath, v.FramePaths, v.VideoCodec, v.VideoProfile, v.VideoBitrate,
 		v.VideoFramerate, v.VideoResolution, v.VideoHDR, v.VideoColorspace, v.VideoChroma,
 		v.AudioTracks, v.SubtitleTracks, v.Chapters, v.ContainerFormat, v.OverallBitrate,
-		v.DurationSeconds, v.Fingerprint, v.ProcessingStatus, ts, ts,
+		v.DurationSeconds, v.AnalysisVersion, v.AnalyzedAt, v.Fingerprint, v.ProcessingStatus, ts, ts,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("insert version: %w", err)
@@ -394,14 +395,15 @@ func InsertVersion(database *sql.DB, v VersionRow) (int64, error) {
 			thumbnail_high_path, frame_paths, video_codec, video_profile, video_bitrate,
 			video_framerate, video_resolution, video_hdr, video_colorspace, video_chroma,
 			audio_tracks, subtitle_tracks, chapters, container_format, overall_bitrate,
-			duration_seconds, fingerprint, processing_status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			duration_seconds, analysis_version, analyzed_at, fingerprint, processing_status,
+			created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.MovieID, v.EndpointID, v.DirectoryPath, v.FilePath, v.RemoteURL, v.Quality,
 		v.QualityLabel, v.QualityScore, v.SubtitleLanguages, v.CoverPath, v.ThumbnailLowPath,
 		v.ThumbnailHighPath, v.FramePaths, v.VideoCodec, v.VideoProfile, v.VideoBitrate,
 		v.VideoFramerate, v.VideoResolution, v.VideoHDR, v.VideoColorspace, v.VideoChroma,
 		v.AudioTracks, v.SubtitleTracks, v.Chapters, v.ContainerFormat, v.OverallBitrate,
-		v.DurationSeconds, v.Fingerprint, v.ProcessingStatus, ts, ts,
+		v.DurationSeconds, v.AnalysisVersion, v.AnalyzedAt, v.Fingerprint, v.ProcessingStatus, ts, ts,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("insert version: %w", err)
