@@ -1,0 +1,41 @@
+# Development-only services.
+#
+# Nothing here is part of production. These services exist so integrations that cannot
+# be exercised against a live third party can still be run, tested, and demonstrated
+# locally, on demand.
+#
+#   docker compose -f docker-compose.dev.yml --profile simkl-fixture up -d
+#   docker compose -f docker-compose.dev.yml --profile simkl-fixture down
+#
+# See docs/providers/simkl.md for the full procedure.
+
+services:
+  # Local stand-in for the Simkl HTTP API (tools/simklfixture).
+  #
+  # Serves only the two endpoints our client calls, with synthetic records that identify
+  # themselves as synthetic. It is not a Simkl emulator and must never be targeted by a
+  # production configuration.
+  simkl-fixture:
+    profiles: ["simkl-fixture"]
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM golang:1.26-alpine AS build
+        WORKDIR /src
+        COPY go.mod go.sum ./
+        RUN go mod download
+        COPY . .
+        RUN CGO_ENABLED=0 go build -o /out/devsimkl ./cmd/devsimkl
+        FROM alpine:3.20
+        COPY --from=build /out/devsimkl /usr/local/bin/devsimkl
+        EXPOSE 19920
+        ENTRYPOINT ["devsimkl", "-addr", "0.0.0.0:19920"]
+    ports:
+      # Bound to loopback: this fixture must not be reachable from the network.
+      - "127.0.0.1:19920:19920"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:19920/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: "no"

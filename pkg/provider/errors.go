@@ -26,7 +26,7 @@ var (
 // DuplicateError names both conflicting providers so the operator does not have to guess
 // which registration to remove.
 type DuplicateError struct {
-	ID      string
+	ID       string
 	Existing string
 	Incoming string
 }

@@ -381,8 +381,13 @@ func TestSimklClient_SearchMovie_412IsCredentialFailure(t *testing.T) {
 	if movie != nil {
 		t.Fatalf("expected nil movie, got %+v", movie)
 	}
-	if err.Error() != "simkl status 412" {
-		t.Errorf("error = %q, want simkl status 412", err.Error())
+	// The message must be actionable: a bare "simkl status 412" sends whoever reads
+	// the log hunting for a bug in the request instead of at the configuration.
+	if !strings.Contains(err.Error(), "client_id_failed") {
+		t.Errorf("error must name client_id_failed so it is actionable, got %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "simkl.client_id") {
+		t.Errorf("error must name the setting to fix, got %q", err.Error())
 	}
 	var statusErr *providerStatusError
 	if !errors.As(err, &statusErr) || statusErr.code != http.StatusPreconditionFailed {

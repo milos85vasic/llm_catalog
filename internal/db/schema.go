@@ -202,6 +202,13 @@ CREATE TABLE IF NOT EXISTS provider_state (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS provider_settings (
+    provider_id TEXT PRIMARY KEY,
+    enabled INTEGER,                -- NULL means "the operator set no override"
+    priority INTEGER,               -- NULL means "the operator set no override"
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS provider_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     provider_name TEXT NOT NULL,

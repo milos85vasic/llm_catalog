@@ -249,6 +249,13 @@ func (s *SimklClient) resolveSimklMovieID(ctx context.Context, tmdbID int) (int,
 		// consume the provider's key/cooldown bookkeeping.
 		return 0, nil
 	default:
+		// A rejected credential surfaces HERE, on the redirect, before the movie
+		// fetch is ever attempted. Handling it only in get() left the actionable
+		// explanation unreachable and made a config problem look like a code bug.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, simklErrorBodyLimit))
+		if hint := simklCredentialError(resp.StatusCode, body); hint != nil {
+			return 0, hint
+		}
 		return 0, &providerStatusError{provider: "simkl", code: resp.StatusCode}
 	}
 
@@ -277,6 +284,27 @@ func simklMovieIDFromLocation(location string) int {
 }
 
 // get performs one rate-limited GET and returns the raw 200 body.
+// simklErrorBodyLimit bounds how much of a failed response is read. Simkl's error
+// payloads are tiny; an unbounded read on a misbehaving endpoint is not.
+const simklErrorBodyLimit = 4096
+
+// simklCredentialError recognises the payload Simkl returns when the configured value is
+// not a valid Simkl application key, and returns an error naming the fix. It returns nil
+// when the body is not a credential rejection, so callers can fall through to a generic
+// status error.
+//
+// This exists because the same mistake is easy to repeat: reusing another provider's
+// client id is not detectable from the request, only from this response.
+func simklCredentialError(code int, body []byte) error {
+	if !strings.Contains(string(body), "client_id_failed") {
+		return nil
+	}
+	return fmt.Errorf(
+		"simkl rejected the credential (client_id_failed): configure a Simkl app key "+
+			"from simkl.com in simkl.client_id; it is not interchangeable with the Trakt client id: %w",
+		&providerStatusError{provider: "simkl", code: code})
+}
+
 func (s *SimklClient) get(ctx context.Context, endpoint string) ([]byte, error) {
 	s.rateLimiter.wait()
 
@@ -293,20 +321,17 @@ func (s *SimklClient) get(ctx context.Context, endpoint string) ([]byte, error) 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		// Simkl answers 412 with {"error":"client_id_failed"} when the configured
-		// credential is not a valid Simkl app key. That is an operator problem, not
-		// a code path, so say so plainly: a bare "simkl status 412" sends whoever
-		// reads the log looking for a bug in the request instead of at the config.
-		if resp.StatusCode == http.StatusPreconditionFailed {
-			body, _ := io.ReadAll(resp.Body)
-			if strings.Contains(string(body), "client_id_failed") {
-				return nil, fmt.Errorf(
-					"simkl rejected the credential (client_id_failed): configure a Simkl app key "+
-						"from simkl.com in simkl.client_id; it is not interchangeable with the Trakt client id: %w",
-					&providerStatusError{provider: "simkl", code: resp.StatusCode})
+		// A rejected credential is an operator problem, not a code path, so say so
+		// plainly: a bare "simkl status 412" sends whoever reads the log looking for
+		// a bug in the request instead of at the configuration.
+		if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusUnauthorized {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, simklErrorBodyLimit))
+			if hint := simklCredentialError(resp.StatusCode, body); hint != nil {
+				return nil, hint
 			}
-			return nil, fmt.Errorf("simkl precondition failed (412): %s: %w",
-				strings.TrimSpace(string(body)), &providerStatusError{provider: "simkl", code: resp.StatusCode})
+			return nil, fmt.Errorf("simkl rejected the request (%d): %s: %w",
+				resp.StatusCode, strings.TrimSpace(string(body)),
+				&providerStatusError{provider: "simkl", code: resp.StatusCode})
 		}
 		return nil, &providerStatusError{provider: "simkl", code: resp.StatusCode}
 	}

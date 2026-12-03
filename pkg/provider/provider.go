@@ -114,13 +114,13 @@ type Query struct {
 // Ref identifies a specific movie for detail, availability, or artwork lookups.
 // Providers use whichever identifiers they understand and ignore the rest.
 type Ref struct {
-	TMDBID     int
-	IMDbID     string
-	SimklID    int
-	TraktID    int
+	TMDBID      int
+	IMDbID      string
+	SimklID     int
+	TraktID     int
 	WatchmodeID int
-	Title      string
-	Year       int
+	Title       string
+	Year        int
 }
 
 // Candidate is a search result: enough to choose between candidates, no more.

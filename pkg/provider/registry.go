@@ -64,6 +64,9 @@ type View struct {
 	Health       Health
 }
 
+// Registry is the single seam between callers and provider implementations: callers
+// ask for a capability, never for a vendor. See pkg/provider/provider.go for the
+// contracts it holds and docs/providers/architecture.md for how the pieces fit.
 // Registry holds the providers the system may use.
 //
 // It knows identity, capabilities, priority and enablement — nothing about how any
