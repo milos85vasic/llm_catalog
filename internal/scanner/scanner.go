@@ -1276,20 +1276,25 @@ func movieRowFromMovie(movie *metadata.Movie) db.MovieRow {
 		ScoreMetacritic:     movie.ScoreMetacritic,
 		ScoreTMDb:           movie.ScoreTMDb,
 		Runtime:             movie.Runtime,
-		Certification:       movie.Rating,
-		ReleaseDates:        encodeJSON(movie.ReleaseDates),
-		WatchProviders:      encodeJSON(movie.WatchProviders),
-		PosterPath:          movie.PosterPath,
-		BackdropPath:        movie.BackdropPath,
-		LogoPath:            movie.LogoPath,
-		ClearartPath:        movie.ClearartPath,
-		DiscartPath:         movie.DiscartPath,
-		EnrichmentStatus:    status,
-		EnrichmentVersion:   version,
-		LastEnrichedAt:      enrichedAt,
-		EnrichmentSources:   encodeJSON(movie.EnrichmentSources),
-		SubtitleLanguages:   encodeJSON(movie.SubtitleLanguages),
-		Quality:             movie.Quality,
+		// Certification is filled from the country-keyed map below, not from Rating. It was
+		// seeded with movie.Rating, which put a score like "6.6" in a column that holds age
+		// ratings, and because the map lookup below is guarded on the field being empty, the
+		// real certification never got a chance to replace it. Four lines, two bugs, visible as
+		// 621 movies whose certification looked like an IMDb score.
+		Certification:     "",
+		ReleaseDates:      encodeJSON(movie.ReleaseDates),
+		WatchProviders:    encodeJSON(movie.WatchProviders),
+		PosterPath:        movie.PosterPath,
+		BackdropPath:      movie.BackdropPath,
+		LogoPath:          movie.LogoPath,
+		ClearartPath:      movie.ClearartPath,
+		DiscartPath:       movie.DiscartPath,
+		EnrichmentStatus:  status,
+		EnrichmentVersion: version,
+		LastEnrichedAt:    enrichedAt,
+		EnrichmentSources: encodeJSON(movie.EnrichmentSources),
+		SubtitleLanguages: encodeJSON(movie.SubtitleLanguages),
+		Quality:           movie.Quality,
 	}
 
 	// Certifications are keyed by country; keep the raw map for API consumers.

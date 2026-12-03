@@ -44,6 +44,29 @@ import (
 // operator's overrides onto it. healthFn and opts are passed through to DefaultRegistry
 // unchanged — see the options documented there, notably WithLLMChatExecutor.
 //
+// ExternalProviders returns the providers registered with source "external", resolved to
+// their implementations.
+//
+// The enrichment pipeline builds its provider stages from constants, so it needs the ones it
+// cannot know about handed to it explicitly. This is that hand-off: a provider the operator
+// configured is discovered by the registry and passed to the pipeline, instead of relying on
+// anyone remembering to add a constant for it.
+func ExternalProviders(ctx context.Context, registry *provider.Registry) []provider.Provider {
+	if registry == nil {
+		return nil
+	}
+	var out []provider.Provider
+	for _, view := range registry.List(ctx) {
+		if view.Source != provider.SourceExternal {
+			continue
+		}
+		if p, ok := registry.Lookup(view.ID); ok && p != nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // External providers join this same registry (see RegisterExternal) rather than a parallel
 // one so they inherit priority ordering, the enable switch, health reporting and the
 // enrichment gate, and so a duplicate id against a built-in is refused by the registry that

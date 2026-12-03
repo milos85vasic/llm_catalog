@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"llm-catalog/internal/analyzer"
@@ -14,6 +15,7 @@ import (
 	"llm-catalog/internal/db"
 	"llm-catalog/internal/llm"
 	"llm-catalog/internal/parser"
+	"llm-catalog/pkg/provider"
 )
 
 // The provider ids this package asks the registry about.
@@ -63,6 +65,12 @@ type Enricher struct {
 	// which case every configured provider is consulted exactly as before the
 	// registry existed. See SetProviderEnabled.
 	enabled ProviderEnabledFunc
+
+	// external holds providers supplied from outside this package, discovered through the
+	// provider contract rather than named by the constants above. externalMu guards it: the
+	// list is set at startup and read on every enrichment.
+	external   []provider.Provider
+	externalMu sync.RWMutex
 }
 
 // NewEnricher creates a new enricher with all providers.
@@ -104,6 +112,102 @@ func (e *Enricher) SetProviderEnabled(enabled ProviderEnabledFunc) *Enricher {
 	return e
 }
 
+// SetExternalProviders installs providers supplied from outside this package.
+//
+// This exists because the stages below name their providers with constants: without it, a
+// provider registered through the contract could be listed, probed and enabled while the
+// pipeline still had no way to reach it. Discovery is what makes "external providers
+// participate in enrichment" true rather than merely possible.
+func (e *Enricher) SetExternalProviders(providers []provider.Provider) *Enricher {
+	e.externalMu.Lock()
+	defer e.externalMu.Unlock()
+	e.external = providers
+	return e
+}
+
+// externalProviders returns a snapshot so a merge cannot race a configuration change.
+func (e *Enricher) externalProviders() []provider.Provider {
+	e.externalMu.RLock()
+	defer e.externalMu.RUnlock()
+	return e.external
+}
+
+// mergeExternalProviders asks each enabled external provider for a record and fills only the
+// fields that are still empty.
+//
+// Conservative by design: a provider supplied from outside the repository must not overwrite
+// what the built-in ladder established, or an unvetted source could quietly rewrite a
+// catalogue. Failures are logged and skipped - one misbehaving provider must not fail a scan.
+func (e *Enricher) mergeExternalProviders(ctx context.Context, m *Movie) {
+	for _, p := range e.externalProviders() {
+		if p == nil {
+			continue
+		}
+		id := p.Identity().ID
+		if !e.mayUse(id) {
+			continue
+		}
+		if health := p.Health(ctx); !health.Usable() {
+			if e.logger != nil {
+				e.logger.Debug("external provider not usable, skipping", "provider", id,
+					"state", health.State, "reason", health.Reason)
+			}
+			continue
+		}
+
+		detailer, ok := p.(provider.Detailer)
+		if !ok {
+			continue
+		}
+
+		record, err := detailer.Details(ctx, provider.Ref{
+			TMDBID: m.TMDBID,
+			IMDbID: m.IMDBID,
+			Title:  m.CanonicalTitle,
+			Year:   m.Year,
+		})
+		if err != nil {
+			if e.logger != nil {
+				e.logger.Warn("external provider failed, skipping its contribution",
+					"provider", id, "error", err)
+			}
+			continue
+		}
+		if record == nil {
+			// A healthy no-match, not a failure: nothing to merge and nothing to record.
+			continue
+		}
+
+		if m.Plot == "" && record.Overview != "" {
+			m.Plot = record.Overview
+		}
+		if m.Rating == "" && record.Rating > 0 {
+			m.Rating = strconv.FormatFloat(record.Rating, 'f', 1, 64)
+		}
+		if len(m.Genres) == 0 && len(record.Genres) > 0 {
+			m.Genres = record.Genres
+		}
+		if m.Runtime == 0 && record.Runtime > 0 {
+			m.Runtime = record.Runtime
+		}
+		if m.Year == 0 && record.Year > 0 {
+			m.Year = record.Year
+		}
+		m.EnrichmentSources = appendUnique(m.EnrichmentSources, id)
+	}
+}
+
+// appendUnique appends value unless it is already present, so a provider that contributes to
+// several stages is not listed repeatedly.
+func appendUnique(values []string, value string) []string {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
+}
+
 // mayUse reports whether providerID may be called.
 //
 // A nil gate answers yes: no registry is wired, so nothing has told this enricher to stay
@@ -126,8 +230,23 @@ func (e *Enricher) mayUse(providerID string) bool {
 }
 
 // Enrich enriches movie metadata using all available providers.
-// It validates the result and retries with fallbacks until complete or all fail.
+//
+// It runs the built-in ladder, then gives any externally supplied providers their turn. The two
+// are separate on purpose: the built-ins are named by constant and have bespoke merge rules,
+// while an external provider is discovered through the contract and merged conservatively.
 func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, analysis *analyzer.VideoAnalysis) (*Movie, error) {
+	movie, err := e.enrichBuiltIn(ctx, parsed, analysis)
+	if err != nil || movie == nil {
+		return nil, err
+	}
+	e.mergeExternalProviders(ctx, movie)
+	return movie, nil
+}
+
+// enrichBuiltIn is the historical pipeline: deterministic parse, TMDB, OMDB, LLM, then the
+// availability and artwork stages. It validates the result and retries with fallbacks until
+// complete or all fail.
+func (e *Enricher) enrichBuiltIn(ctx context.Context, parsed *parser.ParsedFilename, analysis *analyzer.VideoAnalysis) (*Movie, error) {
 	var lastErr error
 	var m *Movie
 

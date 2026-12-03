@@ -159,14 +159,70 @@ func UpsertMovieTx(tx *sql.Tx, m MovieRow) (int64, error) {
 		return 0, fmt.Errorf("query existing movie: %w", err)
 	}
 
+	// Refresh every enrichment-derived column, not just a handful.
+	//
+	// This branch used to write nine columns, so the first insert decided almost every field
+	// forever: a later enrichment run that found a poster, genres, cast, a runtime or another
+	// source had its work silently discarded. That made re-enrichment close to a no-op for any
+	// already-catalogued movie, and it is why an external provider's contribution never
+	// appeared. It was found by chasing exactly that symptom.
+	//
+	// NULLIF(?, '') / NULLIF(?, 0) is the second half of the fix: COALESCE alone only guards
+	// NULL, so an empty string from a provider that had nothing to say would overwrite a good
+	// stored value with nothing. Absent means "no opinion", not "erase".
 	if _, err := tx.Exec(
-		`UPDATE movies SET year=COALESCE(?, year), tmdb_id=COALESCE(?, tmdb_id), imdb_id=COALESCE(?, imdb_id),
-			plot=COALESCE(?, plot), language=COALESCE(?, language), actors=COALESCE(?, actors),
-			score_imdb=COALESCE(?, score_imdb), score_rotten_tomatoes=COALESCE(?, score_rotten_tomatoes),
+		`UPDATE movies SET
+			canonical_title=COALESCE(NULLIF(?, ''), canonical_title),
+			original_title=COALESCE(NULLIF(?, ''), original_title),
+			alternative_titles=COALESCE(NULLIF(?, ''), alternative_titles),
+			year=COALESCE(NULLIF(?, 0), year),
+			tmdb_id=COALESCE(NULLIF(?, 0), tmdb_id),
+			imdb_id=COALESCE(NULLIF(?, ''), imdb_id),
+			tvdb_id=COALESCE(NULLIF(?, 0), tvdb_id),
+			plot=COALESCE(NULLIF(?, ''), plot),
+			tagline=COALESCE(NULLIF(?, ''), tagline),
+			language=COALESCE(NULLIF(?, ''), language),
+			origin_country=COALESCE(NULLIF(?, ''), origin_country),
+			genres=COALESCE(NULLIF(?, ''), genres),
+			keywords=COALESCE(NULLIF(?, ''), keywords),
+			"cast"=COALESCE(NULLIF(?, ''), "cast"),
+			crew=COALESCE(NULLIF(?, ''), crew),
+			actors=COALESCE(NULLIF(?, ''), actors),
+			score_imdb=COALESCE(NULLIF(?, 0), score_imdb),
+			score_rotten_tomatoes=COALESCE(NULLIF(?, 0), score_rotten_tomatoes),
+			score_metacritic=COALESCE(NULLIF(?, 0), score_metacritic),
+			score_tmdb=COALESCE(NULLIF(?, 0), score_tmdb),
+			runtime=COALESCE(NULLIF(?, 0), runtime),
+			certification=COALESCE(NULLIF(?, ''), certification),
+			release_dates=COALESCE(NULLIF(?, ''), release_dates),
+			watch_providers=COALESCE(NULLIF(?, ''), watch_providers),
+			poster_path=COALESCE(NULLIF(?, ''), poster_path),
+			backdrop_path=COALESCE(NULLIF(?, ''), backdrop_path),
+			logo_path=COALESCE(NULLIF(?, ''), logo_path),
+			clearart_path=COALESCE(NULLIF(?, ''), clearart_path),
+			discart_path=COALESCE(NULLIF(?, ''), discart_path),
+			local_poster_path=COALESCE(NULLIF(?, ''), local_poster_path),
+			local_backdrop_path=COALESCE(NULLIF(?, ''), local_backdrop_path),
+			local_logo_path=COALESCE(NULLIF(?, ''), local_logo_path),
+			local_clearart_path=COALESCE(NULLIF(?, ''), local_clearart_path),
+			local_discart_path=COALESCE(NULLIF(?, ''), local_discart_path),
+			enrichment_status=COALESCE(NULLIF(?, ''), enrichment_status),
+			enrichment_version=COALESCE(NULLIF(?, 0), enrichment_version),
+			last_enriched_at=COALESCE(NULLIF(?, ''), last_enriched_at),
+			enrichment_sources=COALESCE(NULLIF(?, ''), enrichment_sources),
+			subtitle_languages=COALESCE(NULLIF(?, ''), subtitle_languages),
+			quality=COALESCE(NULLIF(?, ''), quality),
 			updated_at=?
 		 WHERE id = ?`,
-		m.Year, m.TMDBID, m.IMDBID, m.Plot, m.Language, m.Actors,
-		m.ScoreIMDB, m.ScoreRottenTomatoes, ts, existingID,
+		// total_versions is deliberately absent: it is derived by RefreshTotalVersionsTx, and
+		// writing it here would let a stale count overwrite the truth.
+		m.CanonicalTitle, m.OriginalTitle, m.AlternativeTitles, m.Year, m.TMDBID, m.IMDBID, m.TVDBID,
+		m.Plot, m.Tagline, m.Language, m.OriginCountry, m.Genres, m.Keywords, m.Cast, m.Crew, m.Actors,
+		m.ScoreIMDB, m.ScoreRottenTomatoes, m.ScoreMetacritic, m.ScoreTMDb, m.Runtime, m.Certification,
+		m.ReleaseDates, m.WatchProviders, m.PosterPath, m.BackdropPath, m.LogoPath, m.ClearartPath,
+		m.DiscartPath, m.LocalPosterPath, m.LocalBackdropPath, m.LocalLogoPath, m.LocalClearartPath,
+		m.LocalDiscartPath, m.EnrichmentStatus, m.EnrichmentVersion, m.LastEnrichedAt,
+		m.EnrichmentSources, m.SubtitleLanguages, m.Quality, ts, existingID,
 	); err != nil {
 		return 0, fmt.Errorf("update movie: %w", err)
 	}

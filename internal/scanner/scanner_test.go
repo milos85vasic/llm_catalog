@@ -1220,3 +1220,26 @@ func TestPosterURL_IsIdempotent(t *testing.T) {
 		t.Errorf("empty path: got %q, want empty", got)
 	}
 }
+
+// Certification must hold an age rating, never a score.
+//
+// It was seeded from movie.Rating, so a film with no certification kept a value like "6.6";
+// and because the country lookup is guarded on the field being empty, the genuine rating
+// could never replace it. Both halves are asserted here.
+func TestMovieRowFromMovie_CertificationIsNeverAScore(t *testing.T) {
+	movie := &metadata.Movie{
+		CanonicalTitle: "Test Film",
+		Rating:         "6.6",
+		Certifications: map[string]string{"US": "PG-13"},
+	}
+	row := movieRowFromMovie(movie)
+	if row.Certification != "PG-13" {
+		t.Fatalf("Certification = %q, want the US age rating PG-13", row.Certification)
+	}
+
+	// With no certification supplied, the column stays empty rather than borrowing the score.
+	rowNoCert := movieRowFromMovie(&metadata.Movie{CanonicalTitle: "Test Film", Rating: "6.6"})
+	if rowNoCert.Certification != "" {
+		t.Fatalf("Certification = %q with no rating supplied, want it empty", rowNoCert.Certification)
+	}
+}

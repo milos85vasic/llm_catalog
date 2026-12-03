@@ -210,6 +210,11 @@ func runScan(rescanOnly bool) {
 
 	enricher := metadata.NewEnricher(tmdb, omdb, fanart, watchmode, trakt, simkl, llmClient, psm, cfg.Scanner)
 	enricher.SetProviderEnabled(providerruntime.EnabledFunc(registry))
+	// Providers supplied from outside this binary are discovered through the registry and
+	// handed to the pipeline. Without this the ladder can only ever reach the providers it
+	// names by constant, so an operator's external provider would be configured, listed and
+	// enabled while never being asked anything.
+	enricher.SetExternalProviders(providerruntime.ExternalProviders(ctx, registry))
 
 	// Wire up assets manager
 	assetMgr := assets.NewManager(cfg.Assets)
