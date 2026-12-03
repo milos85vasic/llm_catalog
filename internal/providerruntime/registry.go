@@ -35,16 +35,24 @@ import (
 	"time"
 )
 
-// RegisterDefaults registers every built-in provider into dst at the priority, enabled
-// state and source providers.DefaultRegistry chose for cfg.
+// RegisterDefaults registers every provider a running catalogue should know about: the
+// built-in adapters, then any external (out-of-process) provider the configuration lists under
+// external_providers.
 //
 // dst is expected to be the registry the caller backed with its settings store
 // (provider.NewRegistry(db.NewProviderSettingsStore(database))); Load persists the
 // operator's overrides onto it. healthFn and opts are passed through to DefaultRegistry
 // unchanged — see the options documented there, notably WithLLMChatExecutor.
 //
-// The call performs no network I/O: building a registry asks each adapter who it is, not
-// whether it is reachable.
+// External providers join this same registry (see RegisterExternal) rather than a parallel
+// one so they inherit priority ordering, the enable switch, health reporting and the
+// enrichment gate, and so a duplicate id against a built-in is refused by the registry that
+// already knows about built-ins. A provider that cannot be reached is registered as unusable
+// instead of failing the call; only a duplicate id is returned as an error.
+//
+// The call performs no network I/O of its own: building a registry asks each adapter who it
+// is, not whether it is reachable. The one exception is each configured external provider's
+// bounded startup describe, which is what fetches its manifest.
 func RegisterDefaults(
 	ctx context.Context,
 	dst *provider.Registry,
@@ -85,7 +93,11 @@ func RegisterDefaults(
 			return fmt.Errorf("providerruntime: registering provider %q: %w", view.ID, err)
 		}
 	}
-	return nil
+
+	// External providers are registered after the built-ins so the duplicate check that
+	// already exists for built-ins also covers them, and so the error it raises names the
+	// built-in as the registered party and the external provider as the incoming one.
+	return RegisterExternal(ctx, dst, cfg)
 }
 
 // EnabledFunc adapts a registry into the enablement predicate the enricher consults

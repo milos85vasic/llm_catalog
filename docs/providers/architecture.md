@@ -93,6 +93,11 @@ Priorities are constants in `internal/providers/register.go` (`tmdb` 10, `omdb` 
 
 Methods: `describe`, `health`, `search`, `details`, `availability`, `artwork`.
 
+The envelope, every field of every payload, the framing limit, the error codes and the
+timeout expectation are specified normatively in
+[`plugin-protocol.md`](plugin-protocol.md) — that document, not this summary, is what a
+third-party provider is implemented against.
+
 Why a Unix socket with JSON lines rather than gRPC or HTTP: it needs no dependencies, no
 port arbitration and no TLS story on a single-tenant host, and it is implementable from
 any language in a few dozen lines. A plugin author does not need this repository.

@@ -211,9 +211,56 @@ type Logging struct {
 	RotateMaxBackups int    `yaml:"rotate_max_backups"`
 }
 
+// DefaultExternalPriority is the priority an external provider runs at when the operator did
+// not set one.
+//
+// The built-in adapters occupy 10..60 (TMDB 10 through Fanart 60) with the LLM fallback at
+// 100, so 70 places a community provider after every built-in and before the LLM fallback: an
+// unset external provider adds a fallback, it never silently pre-empts a provider the
+// operator already trusts. Anyone who wants theirs first sets a lower priority explicitly.
+const DefaultExternalPriority = 70
+
+// ExternalProvider configures one out-of-process provider that the service loads at startup.
+//
+// It is the configuration half of the plugin protocol: pkg/plugin can speak to a forked
+// provider, and this is how an operator tells the running service that one exists. Only a
+// Unix socket is supported — the protocol carries no transport security, so it must stay on
+// the host it serves rather than cross a boundary it cannot defend.
+type ExternalProvider struct {
+	// ID is the key this service registers the provider under: it is what /api/v1/providers
+	// lists, what `catalog providers` addresses, and what the persisted enable/priority
+	// overrides are stored against. It must equal the id the provider declares in its own
+	// manifest, so one provider is never known by two names.
+	ID string `yaml:"id"`
+	// Socket is the Unix socket path the provider listens on. It is required: there is no
+	// default, because guessing a socket path would connect the service to whichever process
+	// happened to own it.
+	Socket string `yaml:"socket"`
+	// Priority orders this provider among the others sharing a capability; lower runs first.
+	// Zero means "not set" and resolves to DefaultExternalPriority.
+	Priority int `yaml:"priority"`
+	// Enabled is the startup state. Absent means enabled: naming a provider in this list is
+	// the statement that it should be used. The flag is a pointer so an absent key stays
+	// distinguishable from an explicit false — a provider can be pre-provisioned switched off.
+	// An operator's later PATCH through the API is persisted and applied over this value.
+	Enabled *bool `yaml:"enabled"`
+}
+
+// EnabledOrDefault reports the configured enabled flag, defaulting to enabled.
+func (e ExternalProvider) EnabledOrDefault() bool {
+	if e.Enabled == nil {
+		return true
+	}
+	return *e.Enabled
+}
+
 // Config is the root configuration structure.
 type Config struct {
 	Endpoints []Endpoint `yaml:"endpoints"`
+	// ExternalProviders lists out-of-process providers to load at startup. The section is
+	// optional: absent means no external providers, which is exactly the behaviour every
+	// deployment had before this section existed.
+	ExternalProviders []ExternalProvider `yaml:"external_providers"`
 	// Storage is the single knob for all at-scale, operator-configurable paths.
 	Storage   Storage   `yaml:"storage"`
 	Database  Database  `yaml:"database"`
@@ -314,6 +361,46 @@ func (c *Config) validate() error {
 		}
 		if c.Endpoints[i].RetryDelaySeconds <= 0 {
 			c.Endpoints[i].RetryDelaySeconds = 5
+		}
+	}
+	if err := c.validateExternalProviders(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateExternalProviders rejects an external provider list the service could not load, and
+// applies the documented defaults.
+//
+// Validation is shape-only: it never dials a socket and never stats one, because a provider
+// being down is a runtime condition the service reports (an unusable registry entry), not a
+// reason to refuse to start. What it does refuse is a list that cannot be acted on at all —
+// an entry with no id, an entry with no socket, or two entries claiming one id. The last is a
+// configuration error no ordering can resolve honestly, and catching it here names the two
+// entries instead of leaving the registry to reject the second one with only an id to go on.
+func (c *Config) validateExternalProviders() error {
+	seen := make(map[string]int, len(c.ExternalProviders))
+	for i := range c.ExternalProviders {
+		entry := &c.ExternalProviders[i]
+		entry.ID = strings.TrimSpace(entry.ID)
+		if entry.ID == "" {
+			return fmt.Errorf("external_providers[%d]: id is required; it is the name this provider is listed and addressed by", i)
+		}
+		if previous, duplicate := seen[entry.ID]; duplicate {
+			return fmt.Errorf("external_providers[%d]: id %q is already used by external_providers[%d]; give each provider a distinct id", i, entry.ID, previous)
+		}
+		seen[entry.ID] = i
+
+		if strings.TrimSpace(entry.Socket) == "" {
+			return fmt.Errorf("external_providers[%d] (%s): socket is required; it is the Unix socket path the provider listens on", i, entry.ID)
+		}
+		// Resolved like every other path in this package so a socket written as ~/run/x.sock
+		// works from any working directory. No warning is raised for /tmp the way storage
+		// paths raise one: a socket there is a legitimate choice and holds no catalogue data.
+		entry.Socket = resolvePath(entry.Socket)
+
+		if entry.Priority == 0 {
+			entry.Priority = DefaultExternalPriority
 		}
 	}
 	return nil
