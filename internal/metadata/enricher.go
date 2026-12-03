@@ -109,6 +109,26 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 					m.EnrichmentSources = append(m.EnrichmentSources, "trakt")
 				}
 			}
+			// Enrich with Simkl metadata
+			if e.simkl != nil && m.TMDBID > 0 {
+				if sm, err := e.simkl.SearchMovie(ctx, m.TMDBID); err == nil && sm != nil {
+					smMovie := sm.ToMovie()
+					// Merge Simkl fields
+					if smMovie.Rating != "" {
+						m.Rating = smMovie.Rating
+					}
+					if smMovie.Plot != "" && len(smMovie.Plot) > len(m.Plot) {
+						m.Plot = smMovie.Plot
+					}
+					if len(smMovie.Genres) > 0 && len(m.Genres) == 0 {
+						m.Genres = smMovie.Genres
+					}
+					if len(smMovie.Cast) > 0 && len(m.Cast) == 0 {
+						m.Cast = smMovie.Cast
+					}
+					m.EnrichmentSources = append(m.EnrichmentSources, "simkl")
+				}
+			}
 			e.enrichArtwork(ctx, m)
 			return m, nil
 		}

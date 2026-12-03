@@ -91,11 +91,14 @@ A full live scan was run against both SMB endpoints with an empty database:
 | Scan duration | ~8 hours |
 | Errors | None (all retries handled gracefully) |
 
-### Enrichment Status
-- **TMDB**: Primary provider, works for clean titles
-- **OMDB**: 401 errors (API key needs updating)
-- **Fanart.tv/Watchmode/Trakt/Simkl**: Not yet tested (API keys needed)
-- **LLM**: All providers fail (placeholder API keys in config)
+### Enrichment Chain Status
+- **TMDB**: Primary provider, working
+- **OMDB**: Working (keys: `863e400a`, `5bf10049`)
+- **Fanart.tv**: Not tested (API key needed)
+- **Watchmode**: Not tested (API key needed)
+- **Trakt.tv**: Configured with API keys, integrated into enrichment chain
+- **Simkl**: Configured with API keys, integrated into enrichment chain
+- **LLM**: All providers fail (placeholder API keys)
 
 ### Known Issues
 1. OMDB API key returns 401 — needs valid key in `config.yaml`

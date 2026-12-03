@@ -143,6 +143,16 @@ trakt:
   rate_limit_per_second: 1
 
 # ---------------------------------------------------------------------------
+# Simkl — multi-media tracking and ratings
+# ---------------------------------------------------------------------------
+simkl:
+  client_id: "YOUR_SIMLK_CLIENT_ID"
+  client_secret: "YOUR_SIMLK_CLIENT_SECRET"
+  base_url: "https://api.simkl.com"
+  timeout_seconds: 15
+  rate_limit_per_second: 1
+
+# ---------------------------------------------------------------------------
 # LLM — configurable provider chain, sorted by preference (top first)
 # ---------------------------------------------------------------------------
 llm:
