@@ -6,7 +6,7 @@
 1. **Filename parsing produces garbage** - "The Gate 1080p BluRay x264 [YTS AG]" instead of "The Gate" + 1987
 2. **No TMDB enrichment happening** - All `tmdb_id=0`, `imdb_id=""`, `plot=""`, `language=""`, `actors=""`, scores=0.0
 3. **No LLM calls** - API keys are placeholders, sequential config works but no valid keys
-4. **No covers downloaded** - Only 14 covers in assets for 487 versions
+4. **No covers downloaded** - almost no cover assets existed for the version rows
 5. **Quality = "Unknown" / "1080p" only** - No bitrate, codec, HDR, audio channel analysis
 6. **No video metadata extraction** - No ffprobe analysis of streams
 7. **No audio/subtitle stream analysis** - Internal tracks not read

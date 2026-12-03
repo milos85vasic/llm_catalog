@@ -231,10 +231,10 @@ func TestVersionRow_InsertAndSelect(t *testing.T) {
 
 	versionRow := VersionRow{
 		MovieID:           movieID,
-		EndpointID:        "synology-home",
-		DirectoryPath:     "/Филмови/Домаћи/The Gate (2023)",
-		FilePath:          "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-		RemoteURL:         "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+		EndpointID:        "endpoint-a",
+		DirectoryPath:     "/Видео/Отечественные/The Gate (2023)",
+		FilePath:          "/Видео/Отечественные/The Gate (2023)/The Gate (2023).mkv",
+		RemoteURL:         "smb://nas-a.example/<share>/<movies-dir>/Отечественные/The Gate (2023)/The Gate (2023).mkv",
 		Quality:           "1080p",
 		QualityLabel:      "1080p WEB-DL",
 		QualityScore:      85,
@@ -259,8 +259,8 @@ func TestVersionRow_InsertAndSelect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Query returned error: %v", err)
 	}
-	if dirPath != "/Филмови/Домаћи/The Gate (2023)" {
-		t.Errorf("expected directory path '/Филмови/Домаћи/The Gate (2023)', got %q", dirPath)
+	if dirPath != "/Видео/Отечественные/The Gate (2023)" {
+		t.Errorf("expected directory path '/Видео/Отечественные/The Gate (2023)', got %q", dirPath)
 	}
 }
 
@@ -299,10 +299,10 @@ func TestGetProcessingStatus(t *testing.T) {
 
 	versionRow := VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Домаћи/The Gate (2023)",
-		FilePath:         "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-		RemoteURL:        "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Отечественные/The Gate (2023)",
+		FilePath:         "/Видео/Отечественные/The Gate (2023)/The Gate (2023).mkv",
+		RemoteURL:        "smb://nas-a.example/<share>/<movies-dir>/Отечественные/The Gate (2023)/The Gate (2023).mkv",
 		Quality:          "1080p",
 		QualityLabel:     "1080p WEB-DL",
 		QualityScore:     85,
@@ -318,7 +318,7 @@ func TestGetProcessingStatus(t *testing.T) {
 
 	tx.Commit()
 
-	status, err := GetProcessingStatus(db, "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv")
+	status, err := GetProcessingStatus(db, "/Видео/Отечественные/The Gate (2023)/The Gate (2023).mkv")
 	if err != nil {
 		t.Fatalf("GetProcessingStatus returned error: %v", err)
 	}
@@ -370,10 +370,10 @@ func TestUpdateProcessingStatus(t *testing.T) {
 
 	versionRow := VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Домаћи/The Gate (2023)",
-		FilePath:         "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-		RemoteURL:        "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Отечественные/The Gate (2023)",
+		FilePath:         "/Видео/Отечественные/The Gate (2023)/The Gate (2023).mkv",
+		RemoteURL:        "smb://nas-a.example/<share>/<movies-dir>/Отечественные/The Gate (2023)/The Gate (2023).mkv",
 		Quality:          "1080p",
 		QualityLabel:     "1080p WEB-DL",
 		QualityScore:     85,
@@ -393,7 +393,7 @@ func TestUpdateProcessingStatus(t *testing.T) {
 		t.Fatalf("UpdateProcessingStatus returned error: %v", err)
 	}
 
-	status, err := GetProcessingStatus(db, "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv")
+	status, err := GetProcessingStatus(db, "/Видео/Отечественные/The Gate (2023)/The Gate (2023).mkv")
 	if err != nil {
 		t.Fatalf("GetProcessingStatus returned error: %v", err)
 	}
@@ -437,10 +437,10 @@ func TestCountByFingerprint(t *testing.T) {
 
 	versionRow1 := VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Домаћи/The Gate (2023)",
-		FilePath:         "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-		RemoteURL:        "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Отечественные/The Gate (2023)",
+		FilePath:         "/Видео/Отечественные/The Gate (2023)/The Gate (2023).mkv",
+		RemoteURL:        "smb://nas-a.example/<share>/<movies-dir>/Отечественные/The Gate (2023)/The Gate (2023).mkv",
 		Quality:          "1080p",
 		QualityLabel:     "1080p WEB-DL",
 		QualityScore:     85,
@@ -456,10 +456,10 @@ func TestCountByFingerprint(t *testing.T) {
 
 	versionRow2 := VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Домаћи/The Gate (2023)",
-		FilePath:         "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mp4",
-		RemoteURL:        "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mp4",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Отечественные/The Gate (2023)",
+		FilePath:         "/Видео/Отечественные/The Gate (2023)/The Gate (2023).mp4",
+		RemoteURL:        "smb://nas-a.example/<share>/<movies-dir>/Отечественные/The Gate (2023)/The Gate (2023).mp4",
 		Quality:          "720p",
 		QualityLabel:     "720p WEBRip",
 		QualityScore:     60,
@@ -524,10 +524,10 @@ func TestCountVersionsByMovie(t *testing.T) {
 		fileName := fmt.Sprintf("The Gate (2023) - copy %d.mkv", i+1)
 		versionRow := VersionRow{
 			MovieID:       movieID,
-			EndpointID:    "synology-home",
-			DirectoryPath: "/Филмови/Домаћи/The Gate (2023)",
-			FilePath:      "/Филмови/Домаћи/The Gate (2023)/" + fileName,
-			RemoteURL:     "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/" + fileName,
+			EndpointID:    "endpoint-a",
+			DirectoryPath: "/Видео/Отечественные/The Gate (2023)",
+			FilePath:      "/Видео/Отечественные/The Gate (2023)/" + fileName,
+			RemoteURL:     "smb://nas-a.example/<share>/<movies-dir>/Отечественные/The Gate (2023)/" + fileName,
 			Quality:       "1080p",
 			QualityLabel:  "1080p WEB-DL",
 			QualityScore:  85,

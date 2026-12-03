@@ -67,15 +67,26 @@ fail() {
 # ---------------------------------------------------------------------------
 ensure_binaries() {
     log "=== Ensuring binaries exist ==="
-    if [ ! -f "$BINARY" ]; then
-        log "Building catalog binary..."
-        go build -o "$BINARY" ./cmd/catalog
+    # Always rebuild. Reusing an existing binary means this suite can pass, or fail, against
+    # code that is not in the tree: a stale ./bin/api once failed here with a config error that
+    # no longer existed in the source, and the only way to see that was to read the binary back
+    # with strings. Building every run costs seconds and removes the whole class of doubt.
+    log "Building catalog binary..."
+    if ! go build -o "$BINARY" ./cmd/catalog; then
+        fail "failed to build cmd/catalog"
+        return 1
     fi
-    if [ ! -f "$API_BIN" ]; then
-        log "Building API binary..."
-        go build -o "$API_BIN" ./cmd/api
+
+    # The canonical REST API is cmd/api-gin (see README). This used to build ./cmd/api - the
+    # legacy net/http server - into ./bin/api, while the README documents ./bin/api as the gin
+    # server. Same filename, different program: the suite was exercising something the project
+    # does not ship as its API.
+    log "Building API binary (cmd/api-gin)..."
+    if ! go build -o "$API_BIN" ./cmd/api-gin; then
+        fail "failed to build cmd/api-gin"
+        return 1
     fi
-    pass "binaries ready"
+    pass "binaries rebuilt"
 }
 
 # ---------------------------------------------------------------------------
@@ -287,22 +298,22 @@ test_endpoint_enable_disable() {
     enabled_before=$(grep -c 'enabled: true' "$CONFIG" 2>/dev/null || echo 0)
     log "  Enabled endpoints before: $enabled_before"
 
-    # Disable synology-office endpoint
+    # Disable endpoint-b endpoint
     cp "$CONFIG" "$CONFIG_BACKUP"
-    sed -i '/id: "synology-office"/,/enabled:/{s/enabled: true/enabled: false/}' "$CONFIG"
-    log "  Disabled synology-office endpoint"
+    sed -i '/id: "endpoint-b"/,/enabled:/{s/enabled: true/enabled: false/}' "$CONFIG"
+    log "  Disabled endpoint-b endpoint"
 
     # Rescan
     run_scan 300
 
     local versions_disabled
 
-    versions_disabled=$(db_count "SELECT COUNT(*) FROM movie_versions WHERE endpoint_id='synology-office';")
+    versions_disabled=$(db_count "SELECT COUNT(*) FROM movie_versions WHERE endpoint_id='endpoint-b';")
     local versions_enabled
-    versions_enabled=$(db_count "SELECT COUNT(*) FROM movie_versions WHERE endpoint_id='synology-home';")
+    versions_enabled=$(db_count "SELECT COUNT(*) FROM movie_versions WHERE endpoint_id='endpoint-a';")
 
-    log "  Versions from synology-office (disabled): $versions_disabled"
-    log "  Versions from synology-home (enabled): $versions_enabled"
+    log "  Versions from endpoint-b (disabled): $versions_disabled"
+    log "  Versions from endpoint-a (enabled): $versions_enabled"
 
     # Data from disabled endpoint should not grow, but existing data stays
     if [ "$versions_disabled" -ge 0 ]; then

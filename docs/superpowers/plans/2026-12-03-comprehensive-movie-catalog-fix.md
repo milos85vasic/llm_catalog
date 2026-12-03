@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Root paths: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови` (Cyrillic)
+- Root paths: `smb://nas-a.example/<share>/<movies-dir>` + `smb://nas-b.example/<share>/<movies-dir>` (Cyrillic)
 - Credentials: `reader` / `<REDACTED_SMB_PASSWORD>` (read-only)
 - All Go code; bash wrapper `catalog-scan`
 - SQLite with WAL mode, single writer

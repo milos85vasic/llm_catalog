@@ -102,7 +102,7 @@ func (c *Client) Mount(shareName string) (*smb2.Share, error) {
 
 // ListDir lists entries in a directory on the share.
 // NormalizePath converts a catalogue-relative path into the form expected by
-// go-smb2. Catalogue paths are stored with a leading slash ("/Филмови/..."),
+// go-smb2. Catalogue paths are stored with a leading slash ("/Видео/..."),
 // but go-smb2 converts separators to backslashes and rejects a leading
 // separator, so it must be stripped before any share operation.
 func NormalizePath(p string) string {

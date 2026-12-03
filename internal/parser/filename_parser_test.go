@@ -17,7 +17,7 @@ func TestParseFilename(t *testing.T) {
 		{
 			name:  "YTS 1080p BluRay",
 			input: "The.Gate.1987.1080p.BluRay.x264-[YTS.AG].mp4",
-			dir:   "Филмови/Страни/The Gate",
+			dir:   "Видео/Зарубежные/The Gate",
 			expected: ParsedFilename{
 				Title:        "The Gate",
 				Year:         1987,
@@ -31,7 +31,7 @@ func TestParseFilename(t *testing.T) {
 		{
 			name:  "GalaxyRG WEB-DL",
 			input: "Rebel.Moon.Part.One.2023.1080p.NF.WEBRip.DD5.1.x264-GalaxyRG.mkv",
-			dir:   "Филмови/Страни/Rebel Moon",
+			dir:   "Видео/Зарубежные/Rebel Moon",
 			expected: ParsedFilename{
 				Title:        "Rebel Moon",
 				Year:         2023,
@@ -47,7 +47,7 @@ func TestParseFilename(t *testing.T) {
 		{
 			name:  "Cyrillic title",
 			input: "Гагарин.Первый.в.космосе.2013.BDRip.1080p.Rus.mkv",
-			dir:   "Филмови/Домаћи/Гагарин (2013) [1080]",
+			dir:   "Видео/Отечественные/Гагарин (2013) [1080]",
 			expected: ParsedFilename{
 				Title:       "Гагарин Первый в космосе",
 				Year:        2013,

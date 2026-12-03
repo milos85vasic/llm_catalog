@@ -15,7 +15,7 @@ The current movie catalog scanner (Phase 1) has **8 critical failures** that pre
 3. **No video stream analysis** — No ffprobe extraction of codec, bitrate, resolution, HDR, audio channels, internal subtitles
 4. **No audio/subtitle track extraction** — Only external .srt files checked; internal tracks ignored
 4. **LLM not functional** — All API keys are placeholders; no disambiguation for ambiguous files
-5. **Covers not downloaded** — No TMDB ID → no poster path → 14 covers for 487 versions
+5. **Covers not downloaded** — No TMDB ID → no poster path → almost no covers for the versions
 6. **Quality = "1080p" only** — From filename keywords, not actual video analysis
 7. **Database schema minimal** — Missing 25+ columns for rich metadata (genres, cast, crew, ratings, streams, etc.)
 8. **subtitle_version_matches = 0** — Bug in match recording
@@ -59,7 +59,7 @@ This design addresses ALL failures with a complete pipeline redesign.
 
 ## Constraints
 
-- **Root paths**: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови` (Cyrillic)
+- **Root paths**: `smb://nas-a.example/<share>/<movies-dir>` + `smb://nas-b.example/<share>/<movies-dir>` (Cyrillic)
 - **Credentials**: `reader` / `<REDACTED_SMB_PASSWORD>` (read-only)
 - **All Go code**, bash wrapper `catalog-scan`
 - **SQLite** with WAL mode, single writer

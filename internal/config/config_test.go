@@ -39,11 +39,11 @@ func TestConfig_Load(t *testing.T) {
 		t.Errorf("expected 2 endpoints, got %d", len(cfg.Endpoints))
 	}
 
-	if cfg.Endpoints[0].ID != "synology-home" {
-		t.Errorf("expected endpoint id 'synology-home', got %q", cfg.Endpoints[0].ID)
+	if cfg.Endpoints[0].ID != "endpoint-a" {
+		t.Errorf("expected endpoint id 'endpoint-a', got %q", cfg.Endpoints[0].ID)
 	}
-	if cfg.Endpoints[0].Root != "smb://synology4.local/data18/Филмови" {
-		t.Errorf("expected root 'smb://synology4.local/data18/Филмови', got %q", cfg.Endpoints[0].Root)
+	if cfg.Endpoints[0].Root != "smb://nas-a.example/media/Movies" {
+		t.Errorf("expected root 'smb://nas-a.example/media/Movies', got %q", cfg.Endpoints[0].Root)
 	}
 
 	// Every storage path in the example template must resolve under the

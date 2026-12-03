@@ -35,10 +35,10 @@ func TestInsertVideoStreamTx_PersistsAllFields(t *testing.T) {
 
 	versionID, err := InsertVersionTx(tx, VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Домаћи/Гагарин (2013) [1080]",
-		FilePath:         "/Филмови/Домаћи/Гагарин (2013) [1080]/movie.mkv",
-		RemoteURL:        "smb://synology4.local/data18/Филмови/movie.mkv",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Отечественные/Гагарин (2013) [1080]",
+		FilePath:         "/Видео/Отечественные/Гагарин (2013) [1080]/movie.mkv",
+		RemoteURL:        "smb://nas-a.example/<share>/<movies-dir>/movie.mkv",
 		Quality:          "1080p",
 		QualityLabel:     "1080p WEBRip",
 		QualityScore:     86,
@@ -270,9 +270,9 @@ func TestDeleteOrphanMovies(t *testing.T) {
 	}
 	if _, err := InsertVersionTx(tx, VersionRow{
 		MovieID:          completeID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Страни/The Gate",
-		FilePath:         "/Филмови/Страни/The Gate/movie.mp4",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Зарубежные/The Gate",
+		FilePath:         "/Видео/Зарубежные/The Gate/movie.mp4",
 		RemoteURL:        "smb://host/share/movie.mp4",
 		Quality:          "1080p",
 		Fingerprint:      "fp-complete",
@@ -366,12 +366,12 @@ func TestNullableColumns_DoNotBreakScans(t *testing.T) {
 	}
 	movieID, _ := res.LastInsertId()
 
-	const versionPath = "/Филмови/Nullable/movie.mkv"
+	const versionPath = "/Видео/Nullable/movie.mkv"
 	res, err = database.Exec(
 		`INSERT INTO movie_versions (movie_id, endpoint_id, directory_path, file_path, remote_url,
 			fingerprint, processing_status, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-		movieID, "synology-home", "/Филмови/Nullable", versionPath,
+		movieID, "endpoint-a", "/Видео/Nullable", versionPath,
 		"smb://host/share/movie.mkv", "fp-nullable", now(), now())
 	if err != nil {
 		t.Fatalf("insert version: %v", err)
@@ -449,12 +449,12 @@ func TestProcessingStatus_OnlyCompleteAfterPhase3(t *testing.T) {
 		t.Fatalf("UpsertMovieTx: %v", err)
 	}
 
-	const filePath = "/Филмови/Half/movie.mkv"
+	const filePath = "/Видео/Half/movie.mkv"
 	// Phase 2 state: the version exists but nothing else has been written yet.
 	versionID, err := InsertVersionTx(tx, VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Half",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Half",
 		FilePath:         filePath,
 		RemoteURL:        "smb://host/share/movie.mkv",
 		Quality:          "1080p",
@@ -525,9 +525,9 @@ func TestInsertVersionTx_PersistsAnalysisMetadata(t *testing.T) {
 	}
 	versionID, err := InsertVersionTx(tx, VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Analyzed",
-		FilePath:         "/Филмови/Analyzed/movie.mkv",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Analyzed",
+		FilePath:         "/Видео/Analyzed/movie.mkv",
 		RemoteURL:        "smb://host/share/movie.mkv",
 		Quality:          "1080p",
 		VideoResolution:  "1920x800",
@@ -585,9 +585,9 @@ func TestInsertVersion_PersistsAnalysisMetadata(t *testing.T) {
 	const analyzedAt = "2026-12-03T16:00:00Z"
 	versionID, err := InsertVersion(database, VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Analyzed2",
-		FilePath:         "/Филмови/Analyzed2/movie.mkv",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Analyzed2",
+		FilePath:         "/Видео/Analyzed2/movie.mkv",
 		RemoteURL:        "smb://host/share/movie.mkv",
 		Quality:          "1080p",
 		AnalysisVersion:  2,

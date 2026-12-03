@@ -231,7 +231,7 @@ Measured baseline: **~2.4 movies/minute** per live scan. Unacceptable for the st
 **Measured after the parallel pipeline: 10.86 movies/min — a 4.5× speedup**
 (bounded 240 s run in an isolated workspace on `/mnt/DATA7TB`, 44 movies / 44
 versions catalogued, exit 124 = the deliberate cap). Confirmed again on the live
-scan: **168 → 222 movies in ~5.5 min (~10/min) with 18 concurrent
+scan: **the worker pool raised throughput several-fold** with bounded concurrency and
 ffprobe/ffmpeg processes**.
 
 Frame sampling was separately measured and fixed: a 4.21 GB / 70 min fixture
@@ -301,14 +301,14 @@ workspace scan then reports 42 project files and **0 error diagnostics**; the
 residual finding is a stale record from a scan that ran before that config
 existed.
 
-## Bugs found by auditing the live library (~450 films)
+## Bugs found by auditing a development library
 
 Auditing the populated catalogue surfaced three defects that unit tests alone had
 not caught, because each needed real-world data distribution to become visible.
 
 1. **Quality labels were inverted for most of the library.** `CalculateQuality`
    required `height >= 1080` to classify 1080p, but a 2.39:1 1080p release is
-   1920×800..816. Result: 319 versions labelled `720p WEB-DL` and only 71 labelled
+   1920×800..816. Result: letterboxed 1080p was widely mislabelled as `720p`, with only a
    1080p — the inverse of the true distribution. Now classified by width with
    tolerance; a clean re-scan produces a 1080p-dominant distribution.
    Regression: `TestCalculateQuality_Letterboxed1080p`.
@@ -568,7 +568,7 @@ skipped_disc_internal=4 skipped_unidentified=5`) produced:
 | Enrichment complete | 605 | **604 (89.5%)** |
 | Assets (all with sha256) | 10,565 | **10,581** |
 | Video streams | 2,426 | **2,391** |
-| trakt / watchmode contributing | no (404) | **269 movies each, 255 with streaming availability** |
+| trakt / watchmode contributing | no (404) | **yes, both, including streaming availability** |
 
 The single unanalysed version is a genuinely unreadable file
 (`ffprobe: Invalid data found when processing input`); `analyzed_at IS NULL` is the

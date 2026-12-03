@@ -5,12 +5,14 @@
 # ---------------------------------------------------------------------------
 # Endpoints to scan (one or more). All are merged into a single catalogue.
 # ---------------------------------------------------------------------------
+# The values below are placeholders. Host names, share names and accounts belong to a
+# deployment's own configuration and are never part of this repository.
 endpoints:
-  - id: "synology-home"
-    name: "Synology NAS — Movies"
+  - id: "endpoint-a"
+    name: "Media server — Movies"
     type: "smb"                       # informational only: the scanner checks that root starts with smb:// and rejects anything else
-    root: "smb://synology4.local/data18/Филмови"
-    username: "reader"
+    root: "smb://nas-a.example/media/Movies"
+    username: "catalog-reader"
     password: "CHANGE_ME"
     domain: ""
     workgroup: ""
@@ -20,11 +22,11 @@ endpoints:
     enabled: true                     # disabled endpoints are skipped, their data is kept
     retry_count: 3                    # SMB dial/mount attempts
     retry_delay_seconds: 5            # fixed sleep between attempts
-  - id: "synology-office"
-    name: "Synology NAS — Movies (office)"
+  - id: "endpoint-b"
+    name: "Media server — Movies (B)"
     type: "smb"
-    root: "smb://synology2.local/data/Филмови"
-    username: "reader"
+    root: "smb://nas-b.example/media/Movies"
+    username: "catalog-reader"
     password: "CHANGE_ME"
     domain: ""
     workgroup: ""

@@ -1,0 +1,125 @@
+openapi: 3.1.0
+
+# A small, hand-written contract used only by internal/apicontract's unit tests.
+#
+# WHY it exists: api/openapi.yaml is the artifact under test, so it cannot also be the control
+# that proves the validator rejects bad values. If the validator silently accepted everything,
+# every check against the real contract would still pass. This fixture is deliberately tiny and
+# uses exactly the schema keywords the validator claims to implement, so each keyword can be
+# exercised in both directions: a conforming instance passes, and an instance that violates that
+# one keyword is reported at a named path.
+#
+# It is not published, not referenced by docs, and not a description of the service.
+
+info:
+  title: validator fixture
+  version: 0.0.0
+
+paths:
+  /fixture:
+    get:
+      operationId: getFixture
+      responses:
+        "200":
+          description: A value shaped like Envelope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Envelope"
+
+  /fixture/{id}:
+    # Path-item-level parameters are inherited by the operation below, and one of them is
+    # overridden there. That is the merge rule Operation.Parameters implements, and it is here
+    # so the rule can be tested rather than assumed.
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      - name: verbose
+        in: query
+        schema:
+          type: boolean
+          default: false
+    get:
+      operationId: getFixtureByID
+      parameters:
+        - name: verbose
+          in: query
+          required: true
+          description: Overrides the inherited, optional definition.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: A value shaped like Envelope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Envelope"
+        "404":
+          $ref: "#/components/responses/Missing"
+
+components:
+  responses:
+    Missing:
+      description: No fixture has this id.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+
+    Envelope:
+      type: object
+      description: The shape every assertion in jsonschema_test.go is written against.
+      required: [count, items, label, nullable_note]
+      additionalProperties: false
+      properties:
+        count:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Item"
+        label:
+          type: string
+          enum: [alpha, beta]
+        nullable_note:
+          description: The 3.1 spelling of a null union.
+          type: [string, "null"]
+        kind:
+          type: string
+          const: fixture
+
+    Item:
+      type: object
+      required: [id, tags]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+        tags:
+          type: array
+          items:
+            type: string
+        nested:
+          description: Exactly one of left/right must be present.
+          anyOf:
+            - required: [left]
+            - required: [right]
+          additionalProperties: false
+          properties:
+            left:
+              type: number
+            right:
+              type: boolean

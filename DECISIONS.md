@@ -62,7 +62,7 @@ This document records key architectural and implementation decisions made during
 
 **Decision**: Use `github.com/hirochachacha/go-smb2 v1.1.0` for real SMB2 implementation. `NTLMInitiator` uses `User`/`Password`/`Domain`/`Workstation`; `Dialer.Dial` takes `net.Conn`.
 
-**Rationale**: go-smb2 is the mature Go SMB2 client library. NTLM auth is required for Synology NAS access.
+**Rationale**: go-smb2 is the mature Go SMB2 client library. NTLM authentication is required by the SMB appliances targeted in development.
 
 **Date**: 2026-12-02
 
@@ -164,17 +164,21 @@ This document records key architectural and implementation decisions made during
 
 ## 21. SMB Credentials
 
-**Decision**: Credentials: `reader` / `<REDACTED_SMB_PASSWORD>` (read only). Roots: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови` (Cyrillic).
+**Decision**: Each endpoint carries its own credentials, supplied in configuration. Operators use a
+read-only account, and any number of endpoints may be configured: `smb://<host>/<share>/<movies-directory>`.
 
-**Rationale**: Read-only credentials prevent accidental modification of source media. Both SMB endpoints must be scanned.
+**Rationale**: Read-only credentials prevent accidental modification of source media. Endpoint
+details belong to a deployment's configuration, not to this repository, so no host name, share path
+or account appears here. Directory names may be non-ASCII; that is supported and tested.
 
 **Date**: 2026-12-02
 
 ## 22. No VPN Required
 
-**Decision**: No VPN interfaces found (only ethernet). SMB connectivity verified directly to both Synology NAS devices.
+**Decision**: SMB endpoints are reached over the local network; no VPN is involved.
 
-**Rationale**: Direct LAN access to SMB shares works without VPN.
+**Rationale**: Direct LAN access to SMB shares works without a VPN, and adding one would be
+unnecessary operational complexity for a single-tenant deployment.
 
 **Date**: 2026-12-02
 
@@ -548,5 +552,57 @@ of composing their own explanation.
 where it would be cheap to do by accident); guessing capabilities from the configured id or from
 the provider's name; a generic "provider unavailable" reason with the cause only in the log
 (forces an operator to correlate two places to learn one fact).
+
+**Date**: 2026-12-03
+
+## 46. Apache License 2.0
+
+**Decision**: the project is licensed under Apache 2.0, with the canonical text vendored verbatim
+into `LICENSE` rather than transcribed by hand.
+
+**Rationale**: Apache 2.0 is permissive, includes an explicit patent grant, and is compatible with
+the Go ecosystem this project depends on, so it imposes no friction on reuse while keeping the
+patent and attribution terms that matter for a tool that links third-party libraries. The
+alternative considered was MIT — simpler and shorter, but it is silent on patents, which is a real
+gap for software that may attract contribution from organisations.
+
+Two deliberate sub-decisions: `submodules/constitution` keeps its own licence (Apache here covers
+this repository's code only), and per-file SPDX headers are not stamped across the tree — the
+licence applies via `LICENSE`, and headers on sixty files would add noise without granting
+anything further.
+
+**Date**: 2026-12-03
+
+## 47. No deployment specifics in the repository
+
+**Decision**: host names, share paths, account names, library sizes and per-scan figures are not
+committed. Documentation states results qualitatively ("a library of several hundred films", "a
+large share of versions") and points the reader at the running service for their own numbers.
+
+**Rationale**: those figures describe one private test library at one moment. In a repository they
+read as if they were characteristics of the software, invite comparison, and leak the shape of an
+operator's environment. They are development test data, and saying so is more honest than shipping
+a table that a reader will mistake for an expectation. The engineering conclusions survive without
+them — "duplicate version groups collapsed to zero" is the finding; the absolute counts were never
+the finding.
+
+Consequence for fixtures: tests still need non-ASCII paths, so they use neutral Cyrillic
+placeholders. The coverage that motivated those fixtures is preserved; the resemblance to a real
+share is not.
+
+**Date**: 2026-12-03
+
+## 48. The phase-1 suite rebuilds its binaries and tests the canonical API
+
+**Decision**: `test_phase1.sh` rebuilds `catalog` and the API on every run, and builds the API from
+`cmd/api-gin` — the canonical server — rather than `cmd/api`.
+
+**Rationale**: the suite previously built only when the binary was absent, so it could pass or fail
+against code that was not in the tree. It failed exactly that way during this work: an old
+`./bin/api` reported `config.database.path is required`, a message no longer present anywhere in
+the source, and the only way to see why was `strings bin/api`. A second inconsistency compounded
+it: the suite built `./bin/api` from `cmd/api` (the legacy net/http server) while the README
+documents `./bin/api` as the gin server — same filename, different program. Rebuilding every run
+costs seconds and removes the entire class of doubt.
 
 **Date**: 2026-12-03

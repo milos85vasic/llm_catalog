@@ -14,9 +14,9 @@ func TestNormalizePath(t *testing.T) {
 	}{
 		{"root slash", "/", "."},
 		{"empty", "", "."},
-		{"film root", "/Филмови", "Филмови"},
-		{"nested", "/Филмови/Домаћи/Гагарин (2013) [1080]/movie.mkv", "Филмови/Домаћи/Гагарин (2013) [1080]/movie.mkv"},
-		{"already relative", "Филмови/movie.mkv", "Филмови/movie.mkv"},
+		{"film root", "/Видео", "Видео"},
+		{"nested", "/Видео/Отечественные/Гагарин (2013) [1080]/movie.mkv", "Видео/Отечественные/Гагарин (2013) [1080]/movie.mkv"},
+		{"already relative", "Видео/movie.mkv", "Видео/movie.mkv"},
 	}
 
 	for _, tc := range cases {
@@ -29,7 +29,7 @@ func TestNormalizePath(t *testing.T) {
 }
 
 func TestNormalizePath_NoLeadingSeparator(t *testing.T) {
-	for _, in := range []string{"/a/b", "/Филмови/x.mkv", "/"} {
+	for _, in := range []string{"/a/b", "/Видео/x.mkv", "/"} {
 		got := NormalizePath(in)
 		if len(got) > 0 && got[0] == '/' {
 			t.Errorf("NormalizePath(%q) = %q still starts with '/'", in, got)

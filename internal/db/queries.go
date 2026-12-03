@@ -811,6 +811,10 @@ func Migrate(database *sql.DB) error {
 		return err
 	}
 
+	if err := relieveCertificationScores(database); err != nil {
+		return err
+	}
+
 	if _, err := database.Exec(
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_version_path ON assets(version_id, path)`,
 	); err != nil {
@@ -824,6 +828,54 @@ func Migrate(database *sql.DB) error {
 		return fmt.Errorf("create unique versions index: %w", err)
 	}
 
+	return nil
+}
+
+// relieveCertificationScores moves scores that were written into the certification column.
+//
+// movieRowFromMovie used to seed Certification from movie.Rating, so a film with no age rating
+// kept a score like "6.6" there - and because the country lookup was guarded on the column being
+// empty, the genuine rating could never replace it. 621 rows were affected in the live catalogue,
+// and every one of them had score_imdb = 0, meaning the score existed nowhere else. Clearing the
+// column would therefore have destroyed real data, so the value is MOVED instead.
+//
+// The test for "this is a score, not a certificate" is exact rather than heuristic: an age rating
+// is never a decimal number. Values such as "18", "12", "R", "PG-13" and "TV-14" contain no dot
+// and are left untouched, which matters because several of those are legitimate.
+//
+// It is idempotent: after the first run no row matches, so a second run does nothing.
+func relieveCertificationScores(database *sql.DB) error {
+	res, err := database.Exec(`
+		UPDATE movies
+		SET score_imdb = CAST(certification AS REAL)
+		WHERE certification IS NOT NULL
+		  AND certification <> ''
+		  AND certification LIKE '%.%'
+		  AND certification NOT GLOB '*[^0-9.]*'
+		  AND length(certification) <= 4
+		  AND COALESCE(score_imdb, 0) = 0`)
+	if err != nil {
+		return fmt.Errorf("move certification scores into score_imdb: %w", err)
+	}
+	moved, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rows moved: %w", err)
+	}
+
+	if _, err := database.Exec(`
+		UPDATE movies
+		SET certification = NULL
+		WHERE certification IS NOT NULL
+		  AND certification <> ''
+		  AND certification LIKE '%.%'
+		  AND certification NOT GLOB '*[^0-9.]*'
+		  AND length(certification) <= 4`); err != nil {
+		return fmt.Errorf("clear certificate scores: %w", err)
+	}
+
+	if moved > 0 {
+		slog.Info("moved scores out of the certification column", "rows", moved)
+	}
 	return nil
 }
 

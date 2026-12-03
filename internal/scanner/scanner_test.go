@@ -126,10 +126,10 @@ func TestInsertStreamsTx_WritesEveryStream(t *testing.T) {
 	}
 	versionID, err := db.InsertVersionTx(tx, db.VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Домаћи/Гагарин (2013) [1080]",
-		FilePath:         "/Филмови/Домаћи/Гагарин (2013) [1080]/movie.mkv",
-		RemoteURL:        "smb://synology4.local/data18/Филмови/movie.mkv",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Отечественные/Гагарин (2013) [1080]",
+		FilePath:         "/Видео/Отечественные/Гагарин (2013) [1080]/movie.mkv",
+		RemoteURL:        "smb://nas-a.example/<share>/<movies-dir>/movie.mkv",
 		Quality:          "1080p",
 		Fingerprint:      "fp-streams",
 		ProcessingStatus: "complete",
@@ -211,10 +211,10 @@ func TestInsertAssetsTx_UsesVersionID(t *testing.T) {
 	makeVersion := func(fingerprint, filePath string) int64 {
 		id, err := db.InsertVersionTx(tx, db.VersionRow{
 			MovieID:          movieID,
-			EndpointID:       "synology-home",
-			DirectoryPath:    "/Филмови/Домаћи/Гагарин (2013) [1080]",
+			EndpointID:       "endpoint-a",
+			DirectoryPath:    "/Видео/Отечественные/Гагарин (2013) [1080]",
 			FilePath:         filePath,
-			RemoteURL:        "smb://synology4.local/data18/Филмови/movie.mkv",
+			RemoteURL:        "smb://nas-a.example/<share>/<movies-dir>/movie.mkv",
 			Quality:          "1080p",
 			Fingerprint:      fingerprint,
 			ProcessingStatus: "complete",
@@ -224,8 +224,8 @@ func TestInsertAssetsTx_UsesVersionID(t *testing.T) {
 		}
 		return id
 	}
-	makeVersion("fp-assets-first", "/Филмови/Домаћи/Гагарин (2013) [1080]/movie.mkv")
-	versionID := makeVersion("fp-assets-second", "/Филмови/Домаћи/Гагарин (2013) [1080]/movie.cd2.mkv")
+	makeVersion("fp-assets-first", "/Видео/Отечественные/Гагарин (2013) [1080]/movie.mkv")
+	versionID := makeVersion("fp-assets-second", "/Видео/Отечественные/Гагарин (2013) [1080]/movie.cd2.mkv")
 
 	// The movie ID and version ID are different values in a real scan; using the
 	// movie ID here is exactly what used to break.
@@ -811,21 +811,21 @@ func TestShouldSkipDiscInternal(t *testing.T) {
 	}{
 		{
 			name:     "live m2ts chunk",
-			path:     "Филмови/Домаћи/Он – дракон/Он дракон/BDMV/STREAM/00001.m2ts",
+			path:     "Видео/Отечественные/Он – дракон/Он дракон/BDMV/STREAM/00001.m2ts",
 			wantSkip: true,
-			wantRoot: "Филмови/Домаћи/Он – дракон/Он дракон/BDMV",
+			wantRoot: "Видео/Отечественные/Он – дракон/Он дракон/BDMV",
 		},
 		{
 			name:     "playlist metadata",
-			path:     "Филмови/Домаћи/Он – дракон/Он дракон/BDMV/PLAYLIST/00000.mpls",
+			path:     "Видео/Отечественные/Он – дракон/Он дракон/BDMV/PLAYLIST/00000.mpls",
 			wantSkip: true,
-			wantRoot: "Филмови/Домаћи/Он – дракон/Он дракон/BDMV",
+			wantRoot: "Видео/Отечественные/Он – дракон/Он дракон/BDMV",
 		},
 		{
 			name:     "dvd vob",
-			path:     "Филмови/ДВД/Some Disc/VIDEO_TS/VTS_01_1.VOB",
+			path:     "Видео/ДВД/Some Disc/VIDEO_TS/VTS_01_1.VOB",
 			wantSkip: true,
-			wantRoot: "Филмови/ДВД/Some Disc/VIDEO_TS",
+			wantRoot: "Видео/ДВД/Some Disc/VIDEO_TS",
 		},
 		{
 			name:     "absolute dvd ifo",
@@ -841,9 +841,9 @@ func TestShouldSkipDiscInternal(t *testing.T) {
 		},
 		{
 			name:     "lowercase disc tree",
-			path:     "Филмови/Lower Case/bdmv/stream/00002.m2ts",
+			path:     "Видео/Lower Case/bdmv/stream/00002.m2ts",
 			wantSkip: true,
-			wantRoot: "Филмови/Lower Case/bdmv",
+			wantRoot: "Видео/Lower Case/bdmv",
 		},
 		{
 			name:     "windows separators",
@@ -853,27 +853,27 @@ func TestShouldSkipDiscInternal(t *testing.T) {
 		},
 		{
 			name:     "normal movie directory",
-			path:     "Филмови/Movie (2020)/movie.mkv",
+			path:     "Видео/Movie (2020)/movie.mkv",
 			wantSkip: false,
 		},
 		{
 			name:     "standalone m2ts outside a disc tree",
-			path:     "Филмови/Some.Film.2020.m2ts",
+			path:     "Видео/Some.Film.2020.m2ts",
 			wantSkip: false,
 		},
 		{
 			name:     "bdmv in the file name only",
-			path:     "Филмови/Legit/movie.bdmv.mkv",
+			path:     "Видео/Legit/movie.bdmv.mkv",
 			wantSkip: false,
 		},
 		{
 			name:     "bdmv as part of a directory name",
-			path:     "Филмови/My.BDMV.Rip.2020/movie.mkv",
+			path:     "Видео/My.BDMV.Rip.2020/movie.mkv",
 			wantSkip: false,
 		},
 		{
 			name:     "bdmv word in extension-ish name",
-			path:     "Филмови/Some.Film.2020.OUTSIDE.BDMV.m2ts",
+			path:     "Видео/Some.Film.2020.OUTSIDE.BDMV.m2ts",
 			wantSkip: false,
 		},
 		{
@@ -1023,14 +1023,14 @@ func TestDiscInternalSkipsLogOncePerDiscDir(t *testing.T) {
 	s := &Scanner{}
 
 	discA := []string{
-		"Филмови/Он дракон/BDMV/STREAM/00000.m2ts",
-		"Филмови/Он дракон/BDMV/STREAM/00001.m2ts",
-		"Филмови/Он дракон/BDMV/STREAM/00002.m2ts",
+		"Видео/Он дракон/BDMV/STREAM/00000.m2ts",
+		"Видео/Он дракон/BDMV/STREAM/00001.m2ts",
+		"Видео/Он дракон/BDMV/STREAM/00002.m2ts",
 	}
 	for _, path := range discA {
 		s.recordSkip(skipDiscInternal, path, "inside disc")
 	}
-	s.recordSkip(skipDiscInternal, "Филмови/Други диск/BDMV/STREAM/00000.m2ts", "inside disc")
+	s.recordSkip(skipDiscInternal, "Видео/Други диск/BDMV/STREAM/00000.m2ts", "inside disc")
 
 	discSkipped, unidentifiedSkipped := s.skipCounts()
 	if discSkipped != 4 {
@@ -1054,7 +1054,7 @@ func TestDiscInternalSkipsLogOncePerDiscDir(t *testing.T) {
 	}
 
 	// An unidentifiable file is a human-visible problem and must be a warning.
-	s.recordSkip(skipUnidentified, "Филмови/Домаћи/junk.avi", "year is zero")
+	s.recordSkip(skipUnidentified, "Видео/Отечественные/junk.avi", "year is zero")
 	warnRecords := 0
 	for _, record := range capture.snapshot() {
 		if record.Level >= slog.LevelWarn {
@@ -1119,27 +1119,27 @@ func TestEnqueueSkipsUnidentifiable(t *testing.T) {
 	}{
 		{
 			name: "live blu-ray stream chunk",
-			path: "Филмови/Домаћи/Он – дракон/Он дракон/BDMV/STREAM/00001.m2ts",
+			path: "Видео/Отечественные/Он – дракон/Он дракон/BDMV/STREAM/00001.m2ts",
 		},
 		{
 			name: "second chunk of the same disc",
-			path: "Филмови/Домаћи/Он – дракон/Он дракон/BDMV/STREAM/00002.m2ts",
+			path: "Видео/Отечественные/Он – дракон/Он дракон/BDMV/STREAM/00002.m2ts",
 		},
 		{
 			name: "dvd vob chunk",
-			path: "Филмови/ДВД/Неки филм/VIDEO_TS/VTS_01_1.VOB",
+			path: "Видео/ДВД/Неки филм/VIDEO_TS/VTS_01_1.VOB",
 		},
 		{
 			name: "numeric title outside a disc tree",
-			path: "Филмови/Домаћи/00003.m2ts",
+			path: "Видео/Отечественные/00003.m2ts",
 		},
 		{
 			name: "unresolved title with no year",
-			path: "Филмови/Домаћи/gadkie lebedi 46 by bm11.avi",
+			path: "Видео/Отечественные/gadkie lebedi 46 by bm11.avi",
 		},
 		{
 			name: "quote artifact with no year",
-			path: "Филмови/Домаћи/To Capture The Kingsglaive ''T.mkv",
+			path: "Видео/Отечественные/To Capture The Kingsglaive ''T.mkv",
 		},
 	}
 
@@ -1165,7 +1165,7 @@ func TestEnqueueSkipsUnidentifiable(t *testing.T) {
 	}
 
 	// A genuinely valid title and year must still become a catalogue row.
-	validPath := "Филмови/Silver Linings Playbook (2012)/Silver.Linings.Playbook.2012.1080p.BluRay.x264-GRP.mkv"
+	validPath := "Видео/Silver Linings Playbook (2012)/Silver.Linings.Playbook.2012.1080p.BluRay.x264-GRP.mkv"
 	if err := s.processVideoFile(context.Background(), ep, nil, validPath, 1<<30, time.Now(), false); err != nil {
 		t.Fatalf("processVideoFile(%q) error = %v, want nil", validPath, err)
 	}

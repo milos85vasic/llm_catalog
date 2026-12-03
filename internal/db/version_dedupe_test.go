@@ -32,13 +32,13 @@ func TestMigrate_CollapsesDuplicateVersionsKeepsChildren(t *testing.T) {
 	}
 	movieID, _ := res.LastInsertId()
 
-	const filePath = "/Филмови/Bomber (1982)/Bomber.mp4"
+	const filePath = "/Видео/Bomber (1982)/Bomber.mp4"
 	insertVersion := func(status string) int64 {
 		r, err := database.Exec(
 			`INSERT INTO movie_versions (movie_id, endpoint_id, directory_path, file_path, remote_url,
 				quality, fingerprint, processing_status, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			movieID, "synology-home", "/Филмови/Bomber (1982)", filePath,
+			movieID, "endpoint-a", "/Видео/Bomber (1982)", filePath,
 			"smb://host/share/Bomber.mp4", "720p", "fp-same", status, now(), now())
 		if err != nil {
 			t.Fatalf("insert version %s: %v", status, err)
@@ -123,9 +123,9 @@ func TestInsertVersion_RejectsDuplicateFilePatch(t *testing.T) {
 	}
 	row := VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Unique",
-		FilePath:         "/Филмови/Unique/movie.mkv",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Unique",
+		FilePath:         "/Видео/Unique/movie.mkv",
 		RemoteURL:        "smb://host/share/movie.mkv",
 		Quality:          "1080p",
 		Fingerprint:      "fp-1",
@@ -157,7 +157,7 @@ func TestDeleteVersionDataForFileTx_RemovesChildren(t *testing.T) {
 		t.Fatalf("Migrate: %v", err)
 	}
 
-	const filePath = "/Филмови/Replace (2001)/movie.mkv"
+	const filePath = "/Видео/Replace (2001)/movie.mkv"
 
 	tx, err := database.Begin()
 	if err != nil {
@@ -169,8 +169,8 @@ func TestDeleteVersionDataForFileTx_RemovesChildren(t *testing.T) {
 	}
 	versionID, err := InsertVersionTx(tx, VersionRow{
 		MovieID:          movieID,
-		EndpointID:       "synology-home",
-		DirectoryPath:    "/Филмови/Replace (2001)",
+		EndpointID:       "endpoint-a",
+		DirectoryPath:    "/Видео/Replace (2001)",
 		FilePath:         filePath,
 		RemoteURL:        "smb://host/share/movie.mkv",
 		Quality:          "1080p",

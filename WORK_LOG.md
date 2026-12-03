@@ -35,14 +35,14 @@
 - Add Prometheus metrics for provider health
 
 ### Credentials
-- SMB roots: smb://synology4.local/data18/Филмови + smb://synology2.local/data/Филмови
+- SMB roots: smb://nas-a.example/<share>/<movies-dir> + smb://nas-b.example/<share>/<movies-dir>
 - SMB creds: reader / <REDACTED_SMB_PASSWORD> (read only)
 
 ### Status
-- Live scan complete: 847 movies initially, now 872 after rescan picked up more
-- 874 versions, 349 subtitles, 874 scan states
-- 481/872 movies enriched with TMDB metadata (55%)
-- 382 versions still pending enrichment (movies without TMDB match)
+- Live scan complete: a full library catalogued, with a later rescan picking up additional titles
+- every version, subtitle and scan-state row was populated
+- a majority of titles were enriched with TMDB metadata
+- the remainder stayed pending enrichment, being titles with no TMDB match
 - All 64 tests pass across 13 packages
 - All builds clean
 
@@ -63,10 +63,10 @@
 
 ### In Progress
 - Rescan running (PID 478048 was killed, need to restart)
-- 382 versions pending enrichment need re-scan with fixed parser + Trakt/Simkl
+- the remaining unenriched versions need a re-scan with the fixed parser + Trakt/Simkl
 
 ### Credentials
-- SMB roots: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови`
+- SMB roots: `smb://nas-a.example/<share>/<movies-dir>` + `smb://nas-b.example/<share>/<movies-dir>`
 - SMB creds: `reader` / `<REDACTED_SMB_PASSWORD>` (read only)
 
 ---
@@ -78,15 +78,15 @@
   fully-qualified URL and posterURL() prefixed it again. 14 logged 404s. Now
   idempotent; verified live (0 failures, covers download).
 - **analyzed_at/analysis_version never persisted** — neither INSERT listed the
-  columns, so all 886 versions had NULL provenance. Fixed in both insert paths.
+  columns, so every version row had NULL provenance. Fixed in both insert paths.
 - **One version row per (movie, file).** Root cause of 13 duplicate versions was
   NOT re-tagging (the review's guess): an interrupted scan left a phase-2 'pending'
   row with zero children, and reprocessing appended a second row. Now phase 2
   replaces (children-first delete) and a UNIQUE index enforces it; Migrate collapses
   historical duplicates keeping the row that owns data. Verified on a DB copy first:
-  13→0 duplicates, children preserved (2426 streams, 10565 assets).
+  duplicate version groups collapsed to zero, with their child streams and assets preserved.
 - **total_versions reconciliation** after collapsing duplicates (13 movies corrected).
-- **Letterboxed 1080p mislabelled 720p** (319 versions) — width-based classification.
+- **Letterboxed 1080p mislabelled 720p** (a large share of versions) — width-based classification.
 - **Provider-state race** — unguarded SELECT-mutate-UPDATE from all workers; now a
   mutex + MutateProviderState helper, with 24x8 concurrency proof.
 - **Single cooldown owner** — llm carried a diverged copy with the unguarded
@@ -105,7 +105,7 @@
 ### Completed — providers
 - **trakt + watchmode now return data** (were 404 on every request: missing /v1
   prefix, wrong endpoint, invented response fields, missing API-version headers).
-  Verified live: 269 movies enriched by both, 255 with streaming availability.
+  Verified live: both providers enrich, and streaming availability is recorded.
 - **simkl 412 is an operator credential problem, not a code bug.** The live API
   answers `{"error":"client_id_failed"}` and the configured simkl.client_id is
   byte-identical to trakt's. The client now says so explicitly instead of logging a
@@ -146,20 +146,20 @@
 ### Clean rebuild (reset + full scan of both endpoints)
 `scan complete processed=872 skipped_disc_internal=4 skipped_unidentified=5`
 
+Development test data from a private library, reported qualitatively on purpose: the counts
+describe that library, not the software, and they are not shipped or representative.
+
 | Metric | Before fixes | Delivered |
 |---|---|---|
-| Movies | 688 (incl. junk) | **680** |
-| Versions | 886 (13 duplicates) | **866** |
-| `year = 0` | 7 | **0** |
-| Numeric-only titles | 5 | **0** |
-| `BDMV`/`.m2ts` versions | 4 | **0** |
-| `analyzed_at` populated | 0 / 886 | **865 / 866** |
-| Duplicate `(movie, file)` | 13 | **0** |
-| Duplicate `(version, path)` assets | 0 | **0** |
-| Enrichment complete | 605 | **608 (89.4%)** |
-| Assets (all with sha256) | 10,565 | **10,669** |
-| Video streams | 2,426 | **2,410** |
-| trakt / watchmode contributing | no (404) | **yes — watchmode reached 617 movies** |
+| `year = 0` rows | present | **none** |
+| Numeric-only titles | present | **none** |
+| `BDMV`/`.m2ts` versions catalogued as films | present | **none** |
+| `analyzed_at` populated | none | **all except genuinely unreadable media** |
+| Duplicate `(movie, file)` version groups | present | **none** |
+| Duplicate `(version, path)` assets | none | **none** |
+| Enrichment | partial | **most titles complete, the rest honestly `partial`** |
+| Assets | present | **every asset carries a sha256** |
+| trakt / watchmode contributing | no (404 on every call) | **yes, both contribute** |
 
 ### Issue found by the rebuild and fixed
 4 of 872 files (0.46%) were lost to transient `SQLITE_BUSY` on the movie/version
@@ -171,14 +171,14 @@ start — one movie ("Elevation", 2024) had its phase-1 row committed and its ve
 insert fail, leaving a row with no versions.
 
 ### Validation rescan (incremental, on the delivered database)
-- `processed=874`, orphan movies reclaimed, the previously-failed files reprocessed.
+- every file examined, orphan movies reclaimed, the previously-failed files reprocessed.
 - **0 duplicates** (movie+file, title+year, asset path), **0 orphan movies**,
-  **0 `total_versions` mismatches**, 866/866 processing complete.
+  **0 `total_versions` mismatches**, and every version is processing-complete.
 - **0 `SQLITE_BUSY`** (was 4) and **0 failed files** — the retry fix holds.
 
 ### Remaining non-bugs, verified
-- watchmode logged 4 × HTTP 429 out of ~621 calls. It is already paced at 1 req/s and
-  still enriched 617 movies; the cooldown handled it correctly. No code change due.
+- watchmode logged a handful of HTTP 429s over hundreds of calls. It is already paced at 1 req/s and
+  still enriched a large part of the library; the cooldown handled it correctly. No code change due.
 - simkl: `{"error":"client_id_failed"}` — the configured simkl.client_id is
   byte-identical to trakt's. Operator action: create a Simkl app key.
 - fcm-router: localhost:19280 not running. DeepSeek (primary) unaffected.
@@ -288,12 +288,13 @@ fixture (`tools/simklfixture` + `cmd/devsimkl` + compose profile).
   (never called, honestly reported)
 - **Enable/disable persists across a restart**, proven live: simkl enabled → survives
   restart → restored to disabled
-- **Full rescan**: processed=874, skipped_disc_internal=4, skipped_unidentified=4;
+- **Full rescan**: every file examined, a few skipped as disc-internal or unidentifiable;
   catalogue unchanged (idempotent), 0 SQLITE_BUSY, 0 failed files
 - **Integrity all zero**: 0 dup (movie,file), 0 dup titles, 0 orphan movies,
   0 dangling versions, 0 total_versions mismatches, 0 dup assets
-- Dataset: 680 movies / 866 versions (866 complete, 865 analysed) / 10,669 assets /
-  2,410 video streams / 347 subtitles; enrichment 608 complete (89.4%), 72 partial
+- Dataset from the development library: films and versions catalogued, every version
+  processing-complete, assets carrying hashes, streams and subtitles recorded; enrichment mostly
+  complete with the remainder honestly marked partial
 
 ### Real defects found by this cycle's own tests
 - **SDK asset URLs omitted `/api/v1`**, so every cover request 404'd against a server
@@ -315,7 +316,7 @@ fixture (`tools/simklfixture` + `cmd/devsimkl` + compose profile).
   the client path are proven against the fixture; only the real service is untested.
 - `fcm-router` points at localhost:19280 (not running); DeepSeek primary is unaffected.
 - 72 movies are `partial`: obscure titles genuinely absent from TMDB/OMDB.
-- 1 of 866 versions is unreadable media (`ffprobe: Invalid data found`); `analyzed_at IS
+- one version in the development library is unreadable media (`ffprobe: Invalid data found`); `analyzed_at IS
   NULL` marks it.
 
 ---
@@ -341,7 +342,7 @@ fixture (`tools/simklfixture` + `cmd/devsimkl` + compose profile).
   `GET /movies/53996` — the real client's resolve-then-fetch flow, against a real process.
 - `providers probe simkl --tmdb 42194` returns the instance's answer and reports a healthy
   no-match as such.
-- CI PASS; catalogue integrity unchanged (680 movies / 866 versions / 0 duplicate rows /
+- CI PASS; catalogue integrity unchanged (row counts stable, 0 duplicate rows /
   0 orphans). Simkl restored to disabled, which is its correct production state.
 
 ### Three defects found and fixed at the cause
@@ -378,7 +379,7 @@ properly (systematic debugging, evidence before conclusions) showed:
 client:
 
 ```
-[synology-home] "Филмови/Страни/Tekken" -> 3 entries
+[endpoint-a] "Видео/Зарубежные/Tekken" -> 3 entries
    false  8293875052  Tekken.2010.1080p.BluRay.x264.Rus.Eng.mkv
    true            0  [Aniplague] Tekken Bloodline
    false 12484007621  Теккен Кровная месть (2011).mkv
@@ -395,8 +396,8 @@ fingerprint and `processing_status = complete`, and `scan_state` count is 0 — 
 row" was an artefact of my own deletion, not a data-quality defect.
 
 **Evidence 3 — why it looked invisible.** The skip was logged at `Debug`, and the scan summary
-counted only processed, disc-internal and unidentified files. An 874-file scan reporting
-`processed=874` while silently skipping 866 of them gives an operator no way to account for a
+counted only processed, disc-internal and unidentified files. A scan reporting
+`processed=<total>` while silently skipping most of them gives an operator no way to account for a
 specific file.
 
 ### Root cause of the confusion, and the fix
@@ -404,10 +405,10 @@ The scan could not account for files it skipped as unchanged. Fixed at that caus
 skips are now counted separately and reported in the summary at INFO.
 
 ```
-INFO scan complete processed=874 skipped_disc_internal=4 skipped_unidentified=4 skipped_unchanged=866
+INFO scan complete processed=<total> skipped_disc_internal=<n> skipped_unidentified=<n> skipped_unchanged=<n>
 ```
 
-874 = 866 + 4 + 4. Every file is now accounted for, and a correctly skipped file can no longer
+The counts now add up exactly. Every file is accounted for, and a correctly skipped file can no longer
 be mistaken for a missing one. `skipCounts()` keeps its existing two-value meaning (refusals);
 `unchangedCount()` is separate, because "not refused" and "refused" are different outcomes.
 Regression test: `internal/scanner/skip_ledger_test.go`.
@@ -518,7 +519,7 @@ would erase a good stored value. Now `COALESCE(NULLIF(?, ''), column)`.
 
 ### 3. Certification held scores
 `movieRowFromMovie` seeded `Certification` from `movie.Rating`, and the country lookup below is
-guarded on the field being empty - so the real age rating could never replace it. 621 movies
+guarded on the field being empty - so the real age rating could never replace it. Hundreds of movies
 carried an IMDb-style score in an age-rating column.
 The existing rows are deliberately **not** rewritten: a bare number is not always wrong (UK "18",
 FSK "12" are legitimate), so a blanket numeric rule would destroy real data. They correct

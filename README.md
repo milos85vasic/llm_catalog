@@ -69,8 +69,8 @@ llm_catalog/
 
 | Constraint | Implementation |
 |---|---|
-| SMB roots | `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови` |
-| Credentials | `reader` / `<REDACTED_SMB_PASSWORD>` (read-only) |
+| SMB roots | any number of `smb://<host>/<share>/<movies-directory>` endpoints, configured per deployment. Non-ASCII directory names are supported |
+| Credentials | per-endpoint, supplied in configuration; a read-only account is sufficient and recommended |
 | All Go + bash wrapper | `cmd/catalog/main.go` + `catalog-scan` |
 | SQLite, create-if-missing | `internal/db/schema.go` `Open()` + `Migrate()` |
 | Rescan only new/changed | Fingerprint stored in `scan_state`. With `fast_scan: true` (default) it is a SHA-256 of `path\|size\|mtime`; with `fast_scan: false` the file content is hashed over SMB |
@@ -96,28 +96,29 @@ llm_catalog/
 | Full REST API | Gin Gonic over cleartext HTTP/2 (h2c), 15 routes |
 | Frame extraction | ffmpeg reads the film through the same loopback Range server — no download, no size guard. It samples a bounded opening window (10 frames inside the first ≤120 s of runtime) |
 
-## Historical Scan Snapshot (2026-12-02)
+## Development and test environment
 
-This is a dated record of one full scan against both SMB endpoints with an empty database. It is **not** a description of current state — query `/api/v1/provider-states` and the database for that. Video analysis and `video_streams` were not yet implemented at the time, so no analysis or per-stream counts appear here.
+Every figure produced during development was measured against a private test library read over
+SMB. Those figures are **development test data only**: they describe that environment at that
+time, not what you will see in your own deployment, and no library content, host name or count is
+shipped with this repository.
 
-| Metric | Result |
-| --- | --- |
-| Endpoints scanned | 2 (`synology-home`, `synology-office`) |
-| Movies catalogued | 847 |
-| Versions | 874 |
-| Subtitles | 349 |
-| Scan states | 874 |
-| Cover assets | ~200 (TMDB poster downloads) |
-| Movies with TMDB enrichment | 481 (57%) |
-| Scan duration | ~8 hours |
-| Errors | None (all retries handled gracefully) |
+For your own instance, ask the running service rather than trusting any number written here:
 
-Enrichment state observed at that time:
-- **TMDB**: primary provider, working
-- **OMDB**: working, two keys configured
-- **Fanart.tv**, **Watchmode**: not exercised (no API key at the time)
-- **Trakt.tv**, **Simkl**: compiled into the chain but not answering usable requests at that time; the Trakt request headers and the Simkl/Trakt key mix-up were fixed later (see [docs/providers/simkl.md](docs/providers/simkl.md))
-- **LLM**: every provider returned 401/404 with placeholder keys
+- `GET /api/v1/stats` for catalogue counters;
+- `GET /api/v1/provider-states` for provider health;
+- `GET /api/v1/providers` for what is registered, enabled, and why anything is unusable.
+
+What the development environment demonstrated, stated without environment specifics:
+
+- a full scan catalogued a library of several hundred films across two SMB endpoints with no
+  unhandled errors, and a re-scan of an unchanged library did no redundant work;
+- cover art was fetched for films that resolved to a provider record; films that did not were left
+  without one rather than given a fabricated image;
+- enrichment coverage was partial by design — a proportion of titles are genuinely absent from the
+  metadata providers, and those are reported as `partial` rather than filled in;
+- the deferred integrations behaved as documented: a provider without a valid credential reports
+  itself unusable with a reason instead of silently contributing nothing.
 
 ### Known Issues
 
