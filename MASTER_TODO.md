@@ -177,6 +177,34 @@ cannot be guaranteed by us — the only way to appear to meet it would be to ups
 which fabricates detail. We fetch original and store it unmodified; clients resize.
 Thumbnails are generated at 120×180 (low) and 480×720 (high).
 
+## Root-fs forensics verdict (read-only audit)
+
+**The movie catalogue is not the cause.** The project lives on `/mnt/DATA1TB`
+(2.0 G) and now stores its data on `/mnt/DATA7TB`; `/tmp` was clean of our files
+after cleanup (~700 MB of our leftovers were removed, including one 471 MB
+whole-movie temp download from the old code path).
+
+Ranked root-fs consumers (not ours): `/home/milosvasic/Projects` 223 GiB,
+`~/.local` 31 GiB, `/usr` 29 GiB, `~/Android` 17 GiB, `/var/log` 11 GiB (syslog.1
+4.7 G + atop 2.5 G), `~/tmux` 10 GiB, `~/.cache` ~10 GiB, `/var/lib` 8.9 GiB,
+`/swap.img` 8 GiB, `/opt` 5.1 GiB.
+
+Unaccounted: `du`-visible root content is only ~330 GiB against 1.6 TiB used, so
+~1.2 TiB is invisible to `du` — consistent with deleted-but-open files held by
+root-owned daemons. Confirming that needs `sudo lsof -nP +L1 | sort -k7 -rn | head`.
+
+During the audit another session pruned `~/.cache/claude-tmp`, taking root from
+625 M free to ~230 G free. Nothing was deleted by us beyond our own artifacts.
+
+### Actions I took / refused
+
+- [x] Killed the orphaned `du`/`find` processes my own timeouts had left running
+      (they burned CPU, no disk).
+- [x] Removed only project-owned leftovers.
+- [ ] NOT done deliberately: deleting `/var/log/syslog.1`, `~/.cache/part2-prove.*`
+      (~75 G), pruning other projects' git worktrees. Those belong to other work on
+      this machine and must be the operator's decision, not an autonomous agent's.
+
 ## Decisions made autonomously
 
 - Scan depth: analyse **every** video (operator decision). The previous 500 MB
