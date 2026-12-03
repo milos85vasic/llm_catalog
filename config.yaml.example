@@ -36,19 +36,55 @@ endpoints:
     retry_delay_seconds: 5
 
 # ---------------------------------------------------------------------------
+# Storage — the single knob for every growing, at-scale location.
+#
+# All paths below default to a subdirectory of base_dir. base_dir itself
+# defaults to /mnt/DATA7TB/llm_catalog: the large data volume. Nothing large
+# may be written under the repository or the root filesystem.
+#
+# Precedence (most specific first):
+#   database.path   > storage.database_path > <base_dir>/data/movie_catalog.sqlite
+#   assets.root     > storage.assets_root   > <base_dir>/assets
+#   logging.output  > <base_dir>/logs/catalog.log
+#   rescan.state_file > storage.state_file  > <base_dir>/state/scan_state.json
+#   storage.temp_dir                        > <base_dir>/tmp
+#
+# So: leave database.path / assets.root EMPTY to follow the storage section,
+# or set them explicitly to override a single component. The legacy values
+# "./data/movie_catalog.sqlite" and "./assets" are treated as "not set".
+# To relocate everything, change base_dir — or point base_dir at a per-host
+# mount, e.g. "/srv/media/catalog".
+#
+# Long scans should export TMPDIR=<storage.temp_dir> so large scratch files
+# never land on the root filesystem.
+# ---------------------------------------------------------------------------
+storage:
+  base_dir: "/mnt/DATA7TB/llm_catalog"
+  database_path: ""        # default: <base_dir>/data/movie_catalog.sqlite
+  assets_root: ""          # default: <base_dir>/assets
+  temp_dir: ""             # default: <base_dir>/tmp — export TMPDIR here for long scans
+  logs_dir: ""             # default: <base_dir>/logs — overridden by logging.output when set
+  state_file: ""           # default: <base_dir>/state/scan_state.json
+
+# ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------
 database:
-  path: "./data/movie_catalog.sqlite"
+  # Leave empty to use <storage.base_dir>/data/movie_catalog.sqlite.
+  path: ""
+  # Enable WAL mode for better concurrent read/write performance
   wal_mode: true
+  # Connection pool (SQLite is file-based; keep small)
   max_open_connections: 1
   max_idle_connections: 1
 
 # ---------------------------------------------------------------------------
-# Assets (covers, thumbnails, frames). Git-ignored — regenerated locally.
+# Assets (covers, thumbnails, frames). Large and regenerable — kept outside
+# the repository, under <storage.base_dir>/assets by default.
 # ---------------------------------------------------------------------------
 assets:
-  root: "./assets"
+  # Leave empty to use <storage.base_dir>/assets.
+  root: ""
   covers_dir: "covers"
   thumbnails_dir: "thumbnails"
   frames_dir: "frames"
@@ -187,7 +223,8 @@ opencv:
 rescan:
   full_rescan_hours: 0
   detect_changes: true
-  state_file: "./data/scan_state.json"
+  # Log scan state per directory. Defaults to <storage.base_dir>/state/scan_state.json
+  state_file: ""
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -195,6 +232,8 @@ rescan:
 logging:
   level: "info"
   format: "text"
-  output: "./logs/catalog.log"
+  # Defaults to <base_dir>/logs/catalog.log. Keep logs OFF the root filesystem:
+  # 5 x 100 MB of rotations is not affordable there.
+  output: ""
   rotate_max_size_mb: 100
   rotate_max_backups: 5

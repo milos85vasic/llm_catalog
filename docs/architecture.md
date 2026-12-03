@@ -270,7 +270,9 @@ When invoked, `llm.Client.IdentifyMovie` walks the enabled providers in `quality
 
 ## Assets
 
-Generated covers, thumbnails, and frames are written under `assets/` and are **git-ignored** — `assets/*` with only `assets/.gitkeep` versioned. They are re-creatable from provider metadata plus the source media. Each `movie_versions` row references its asset paths, and each generated file is also recorded in the `assets` table.
+Generated covers, thumbnails, and frames are written under `<storage.base_dir>/assets` (default `/mnt/DATA7TB/llm_catalog/assets`) and are **git-ignored** — they are never written into the repository. The tree is re-creatable from provider metadata plus the source media. Each `movie_versions` row references its asset paths, and each generated file is also recorded in the `assets` table.
+
+All persistent locations — catalogue DB, asset tree, logs, rescan state, and scratch space — resolve from the single `storage` config section, with the legacy `database.path` / `assets.root` keys honoured as overrides. See [configuration.md — storage](configuration.md#storage) and [operations.md — Disk Layout and Disk-Safety](operations.md#disk-layout-and-disk-safety). Video is streamed to `ffprobe`/`ffmpeg` over a loopback `Range` server rather than downloaded, so on-disk growth is bounded by cover art and frames only.
 
 ## Endpoints & Remote URLs
 

@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -581,6 +583,15 @@ func now() string {
 
 // Open opens (or creates) the SQLite database at the given path with WAL mode.
 func Open(dbPath string) (*sql.DB, error) {
+	// The catalogue lives in a data directory that may not exist yet on a fresh
+	// checkout or after a cleanup; without this, opening fails with the opaque
+	// "unable to open database file (14)".
+	if dir := filepath.Dir(dbPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("create database directory %s: %w", dir, err)
+		}
+	}
+
 	// PRAGMAs are per-connection, so setting them with a one-off Exec only
 	// configures whichever pooled connection happened to serve that call. Driver
 	// DSN pragmas are applied to every connection the pool opens.

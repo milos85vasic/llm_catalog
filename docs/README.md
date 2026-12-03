@@ -12,4 +12,20 @@ This directory contains all documentation, design specs, and operational materia
 
 All configuration files that contain secrets (`config.yaml`, `llm.yaml`) are **git-ignored**. Committed `.example` templates show the expected shape without credentials.
 
-Assets (`assets/covers`, `assets/thumbnails`, `assets/frames`) are **git-ignored** and regenerated locally. Only `assets/.gitkeep` is versioned, so the directory survives a clone. Committing downloaded or generated media is forbidden: the repository must stay free of obtained content and of anything specific to one operator's library.
+## Where large files live
+
+Nothing large is ever written into the repository. Every growing location resolves from the `storage` section of `config.yaml` and defaults under **`/mnt/DATA7TB/llm_catalog`** (the large data volume; the root filesystem on the reference workstation is full):
+
+| Location | Default |
+|---|---|
+| SQLite catalogue | `/mnt/DATA7TB/llm_catalog/data/movie_catalog.sqlite` |
+| Covers | `/mnt/DATA7TB/llm_catalog/assets/covers` |
+| Thumbnails | `/mnt/DATA7TB/llm_catalog/assets/thumbnails` |
+| Video frames | `/mnt/DATA7TB/llm_catalog/assets/frames` |
+| Scratch (`TMPDIR`) | `/mnt/DATA7TB/llm_catalog/tmp` |
+| Logs | `/mnt/DATA7TB/llm_catalog/logs/catalog.log` |
+| Rescan state | `/mnt/DATA7TB/llm_catalog/state/scan_state.json` |
+
+Set `storage.base_dir` to relocate all of it at once; `database.path` and `assets.root` remain available as per-component overrides. See [configuration.md — storage](configuration.md#storage) and [operations.md — Disk Layout and Disk-Safety](operations.md#disk-layout-and-disk-safety).
+
+Assets (`<base_dir>/assets/{covers,thumbnails,frames}`) are **git-ignored** and regenerated locally; the in-repo `assets/` holds only `.gitkeep` so the directory survives a clone. Committing downloaded or generated media is forbidden: the repository must stay free of obtained content and of anything specific to one operator's library. The asset tree is regenerable, so deleting it is always safe — only the SQLite catalogue is irreplaceable.

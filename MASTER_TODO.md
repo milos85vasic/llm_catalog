@@ -102,6 +102,81 @@ Legend: `[ ]` open · `[x]` done · `[~]` in flight · `[!]` resolved-after-bloc
   package-level state and no `t.Parallel`, so the cause is not obvious. Watch for
   recurrence rather than guessing at a fix.
 
+## Storage mandate (CRITICAL)
+
+The root filesystem `/` (1.8T) is at **100%** with only ~1.2G free. Nothing large may be
+written to it. All at-scale storage is operator-configurable and defaults under
+**`/mnt/DATA7TB/llm_catalog`** (6.4T free):
+
+| Purpose | Default path | Config key |
+|---|---|---|
+| SQLite catalogue | `/mnt/DATA7TB/llm_catalog/data/movie_catalog.sqlite` | `storage.database_path` (fallback `database.path`) |
+| Generated artwork | `/mnt/DATA7TB/llm_catalog/assets` | `storage.assets_root` (fallback `assets.root`) |
+| Large scratch | `/mnt/DATA7TB/llm_catalog/tmp` | `storage.temp_dir` |
+
+Go build cache and temp must also be redirected off the root device:
+
+```sh
+export GOCACHE=/mnt/DATA7TB/llm_catalog/gocache
+export GOTMPDIR=/mnt/DATA7TB/llm_catalog/tmp
+export TMPDIR=/mnt/DATA7TB/llm_catalog/tmp
+```
+
+Verified working (cold cache rebuild ~1m39s).
+
+Disk growth is bounded: the tool never downloads whole films — ffprobe and ffmpeg
+stream video over a loopback HTTP Range server — so only cover art, thumbnails and
+frames are written, and all of them are regenerable and safe to delete.
+
+- [x] Create the DATA7TB layout
+- [x] Redirect GOCACHE/GOTMPDIR/TMPDIR and verify a clean build
+- [ ] Wire `storage.*` config keys (agent: storage-config)
+- [ ] Migrate existing `data/` + `assets/` to DATA7TB and restart the scan there
+- [ ] Confirm root-fs consumers and clean only project-owned leftovers (agent: disk-forensics)
+
+## Live scan audit (88 movies at time of check)
+
+| Check | Result |
+|---|---|
+| Movies with poster + genres + cast | 83 / 88 (94%) |
+| Enrichment complete | 83 / 88 (5 genuinely unmatched titles stay `partial`) |
+| Versions with quality_label / video_codec / video_resolution / audio_tracks | 87 / 87 (100%) |
+| Versions with container + duration > 0 | 87 / 87 (100%) |
+| Versions with cover | 82 / 87 |
+| `video_streams` rows | 87 video, 112 audio, 146 subtitle |
+| `assets` rows | 82 cover, 82 thumbnail_low, 82 thumbnail_high, 870 frame |
+
+The two `total_versions = 0` rows were mid-transaction at snapshot time.
+
+## W9 — Live REST API smoke test: PASSED
+
+All endpoints exercised against the live, partially populated catalogue:
+
+| Endpoint | Result |
+|---|---|
+| `GET /health` | 200 `{"status":"ok"}` |
+| `GET /api/v1/stats` | 200, counters match the DB |
+| `GET /api/v1/movies?limit=1` | 200 |
+| `GET /api/v1/search?q=gate` | 200, 10 matches |
+| `GET /api/v1/provider-states` | 200, `deepseek-primary` = healthy |
+| `GET /api/v1/movies/:id` | 200, 5.8 KB full detail (genres, cast, artwork) |
+| `GET /api/v1/movies/:id/versions` | 200 |
+| `GET /api/v1/versions/:id` | 200 |
+| `GET /api/v1/versions/:id/streams` | 200, real stream rows |
+| `GET /api/v1/covers/:id` | 200, `image/jpeg`, 411 KB |
+| `GET /api/v1/movies/99999999` | **404** (was a silent 200) |
+| `POST .../movies/99999999/reprocess` | **404** (was 200) |
+| `POST .../movies/:id/reprocess` | 200, status `reprocessing_queued` |
+
+### Cover resolution — honest finding
+
+`assets.cover_size` defaults to `original`, and the scanner requests TMDB's
+`/original/` poster path. Measured covers: 2000×3000, 1200×1600, 1000×1500,
+760×1065. TMDB's `original` is whatever the uploader provided, so "2000×3000+"
+cannot be guaranteed by us — the only way to appear to meet it would be to upscale,
+which fabricates detail. We fetch original and store it unmodified; clients resize.
+Thumbnails are generated at 120×180 (low) and 480×720 (high).
+
 ## Decisions made autonomously
 
 - Scan depth: analyse **every** video (operator decision). The previous 500 MB

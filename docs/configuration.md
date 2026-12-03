@@ -32,11 +32,53 @@ One or more endpoints to scan. All **enabled** endpoints are merged into a singl
 | retry_count | int | SMB dial and share-mount attempts per endpoint. Defaults to 3 when unset or <= 0 |
 | retry_delay_seconds | int | Fixed sleep between retry attempts. Defaults to 5 when unset or <= 0 |
 
+### storage
+
+Single knob for every growing, at-scale location. Defaults put the whole footprint on the large data volume (`/mnt/DATA7TB/llm_catalog`) — never on the repository or the root filesystem, which is full on the reference workstation. See [operations.md — Disk Layout and Disk-Safety](operations.md#disk-layout-and-disk-safety).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| base_dir | string | Root for all storage. Default `/mnt/DATA7TB/llm_catalog` |
+| database_path | string | SQLite catalogue file. Default `<base_dir>/data/movie_catalog.sqlite` |
+| assets_root | string | Cover art, thumbnails, frames. Default `<base_dir>/assets` |
+| temp_dir | string | Large scratch files (ffmpeg/analysis work dirs). Default `<base_dir>/tmp`. Export `TMPDIR` to this value for long scans |
+| logs_dir | string | Rotated log directory. Default `<base_dir>/logs` |
+| state_file | string | Incremental rescan state. Default `<base_dir>/state/scan_state.json` |
+
+Precedence, most specific first — a per-component key always beats the storage-section default:
+
+| Location | Precedence |
+|---|---|
+| catalogue DB | `database.path` → `storage.database_path` → `<base_dir>/data/movie_catalog.sqlite` |
+| asset tree | `assets.root` → `storage.assets_root` → `<base_dir>/assets` |
+| logs | `logging.output` → `<base_dir>/logs/catalog.log` |
+| rescan state | `rescan.state_file` → `storage.state_file` → `<base_dir>/state/scan_state.json` |
+| scratch | `storage.temp_dir` → `<base_dir>/tmp` |
+| base | `storage.base_dir` → `/mnt/DATA7TB/llm_catalog` |
+
+The legacy values `./data/movie_catalog.sqlite`, `./assets`, `./logs/catalog.log` and `./data/scan_state.json` are treated as **“not set”**, so an existing `config.yaml` that predates the `storage` section transparently follows it. Any other value is honoured as an explicit override. Leaving `database.path` and `assets.root` empty is the recommended configuration.
+
+Behaviour details:
+
+- Relative paths resolve against the **current working directory** and are then made absolute, so a later `chdir` cannot relocate storage behind your back.
+- A leading `~` expands to `$HOME`.
+- `validate()` resolves and defaults these paths but **creates nothing** — the DB and asset layers create directories.
+- `validate()` logs a warning (it does not fail) when a path resolves to `/`, under `/tmp`, or under a system directory such as `/usr`, `/etc`, `/var/lib`. Warnings are also exposed on `Config.Warnings`.
+- The resolved values are mirrored back into the `storage` struct, so the effective config is inspectable from `storage` alone.
+
+```yaml
+storage:
+  base_dir: "/mnt/DATA7TB/llm_catalog"
+  database_path: ""        # default: <base_dir>/data/movie_catalog.sqlite
+  assets_root: ""          # default: <base_dir>/assets
+  temp_dir: ""             # default: <base_dir>/tmp — export TMPDIR here
+```
+
 ### database
 
 | Field | Type | Description |
 |-------|------|-------------|
-| path | string | SQLite DB file path (`./data/movie_catalog.sqlite`). Required — validation fails without it |
+| path | string | SQLite DB file path. Leave empty to use `<storage.base_dir>/data/movie_catalog.sqlite`; a non-empty value (other than the legacy `./data/movie_catalog.sqlite`) overrides the storage section |
 | wal_mode | bool | Enable WAL mode |
 | max_open_connections | int | SQLite connection limit |
 | max_idle_connections | int | Idle connection limit |
@@ -45,10 +87,10 @@ One or more endpoints to scan. All **enabled** endpoints are merged into a singl
 
 | Field | Type | Description |
 |-------|------|-------------|
-| root | string | Assets root (`./assets`) |
-| covers_dir | string | Covers subdirectory |
-| thumbnails_dir | string | Thumbnails subdirectory |
-| frames_dir | string | Video frames subdirectory |
+| root | string | Assets root. Leave empty to use `<storage.base_dir>/assets`; a non-empty value (other than the legacy `./assets`) overrides the storage section |
+| covers_dir | string | Covers subdirectory (default `covers`) |
+| thumbnails_dir | string | Thumbnails subdirectory (default `thumbnails`) |
+| frames_dir | string | Video frames subdirectory (default `frames`) |
 | cover_size | string | Cover resolution. `original` (the default) downloads the highest-resolution TMDB poster, suitable for 4k/8k backgrounds; clients resize/cache to optimized sizes |
 | thumbnail_low_height | int | Low-quality thumbnail height (px) |
 | thumbnail_high_height | int | High-quality thumbnail height (px) |

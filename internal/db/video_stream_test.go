@@ -1,6 +1,8 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -172,5 +174,74 @@ func TestInsertVideoStreamTx_RejectsUnknownVersion(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected foreign key violation for unknown version_id")
+	}
+}
+
+// TestOpen_CreatesMissingDirectory guards the case that broke the Phase 1 test
+// suite on a fresh checkout: data/ did not exist, and Open failed with the
+// opaque "unable to open database file (14)" instead of creating it.
+func TestOpen_CreatesMissingDirectory(t *testing.T) {
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "nested", "deeper", "catalog.sqlite")
+
+	database, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open should create missing parent directories, got: %v", err)
+	}
+	defer database.Close()
+
+	if err := Migrate(database); err != nil {
+		t.Fatalf("Migrate after Open: %v", err)
+	}
+
+	var n int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='movies'`).Scan(&n); err != nil {
+		t.Fatalf("query sqlite_master: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("movies table missing after Open+Migrate")
+	}
+}
+
+// TestOpen_AppliesPragmasToEveryConnection proves the DSN pragmas reach pooled
+// connections, not just whichever connection served a one-off PRAGMA statement.
+func TestOpen_AppliesPragmasToEveryConnection(t *testing.T) {
+	database, err := Open(filepath.Join(t.TempDir(), "pragmas.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+
+	// Force several distinct connections to be used concurrently.
+	conns := make([]*sql.Conn, 0, 4)
+	defer func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+
+	for i := 0; i < 4; i++ {
+		ctx := context.Background()
+		conn, err := database.Conn(ctx)
+		if err != nil {
+			t.Fatalf("acquire connection %d: %v", i, err)
+		}
+		conns = append(conns, conn)
+
+		var busyTimeout int
+		if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+			t.Fatalf("read busy_timeout on conn %d: %v", i, err)
+		}
+		if busyTimeout < 1000 {
+			t.Errorf("conn %d busy_timeout = %dms, want >= 1000ms", i, busyTimeout)
+		}
+
+		var fk int
+		if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk); err != nil {
+			t.Fatalf("read foreign_keys on conn %d: %v", i, err)
+		}
+		if fk != 1 {
+			t.Errorf("conn %d foreign_keys = %d, want 1", i, fk)
+		}
 	}
 }

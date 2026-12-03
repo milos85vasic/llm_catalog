@@ -130,37 +130,111 @@ FROM provider_events ORDER BY id DESC LIMIT 50;
 
 `cmd/catalog` and both API servers use the standard `slog` default logger, which writes human-readable text to **stderr**. Nothing currently installs a file handler, so:
 
-- `logging.output` (`./logs/catalog.log` in the template) is not written by the binary.
+- `logging.output` (`<base_dir>/logs/catalog.log` by default) is not written by the binary.
 - `logging.rotate_max_size_mb` and `logging.rotate_max_backups` are not applied.
-- To keep a log, redirect stderr yourself, e.g. `./catalog-scan scan 2>&1 | tee -a logs/catalog.log`.
+- To keep a log, redirect stderr yourself and keep it on the data volume, e.g. `./catalog-scan scan 2>&1 | tee -a /mnt/DATA7TB/llm_catalog/logs/catalog.log`.
 
 Scan errors are **not** written to the `scan_logs` table: `db.LogScanEvent` exists but has no callers today.
 
 ## Disk Layout & Git Versioning
 
-- **Committed:** source code, `catalog-scan` wrapper, docs, `config.yaml.example`, `llm.yaml.example`, `assets/.gitkeep`.
-- **Git-ignored:** `config.yaml`, `llm.yaml`, `data/` (SQLite + WAL/SHM), `assets/*` (everything except `.gitkeep`), `logs/`, `*.log`, `bin/`, the built `./catalog`, `./api` and `./api-gin` binaries, and `fcm` (a locally specific helper script that may embed keys).
+Live data lives under `storage.base_dir` (default `/mnt/DATA7TB/llm_catalog`), **outside** the repository — see [Disk Layout and Disk-Safety](#disk-layout-and-disk-safety). The repository only ever holds code and templates:
 
-Assets are generated locally and are regenerated from provider metadata plus source media. Downloading or committing obtained media is forbidden: the repository must stay free of obtained content and of anything specific to one operator's library. Only `assets/.gitkeep` is versioned, so the directory survives a clone.
+- **Committed:** source code, `catalog-scan` wrapper, docs, `config.yaml.example`, `llm.yaml.example`, `assets/.gitkeep`.
+- **Git-ignored:** `config.yaml`, `llm.yaml`, the legacy in-repo `data/`, `assets/*` (everything except `.gitkeep`), `logs/`, `*.log`, `bin/`, the built `./catalog`, `./api` and `./api-gin` binaries, and `fcm` (a locally specific helper script that may embed keys).
+
+Assets are generated locally and are regenerated from provider metadata plus source media. Downloading or committing obtained media is forbidden: the repository must stay free of obtained content and of anything specific to one operator's library. Only `assets/.gitkeep` is versioned, so the directory survives a clone. Assets written at runtime go to `<base_dir>/assets/` (default `/mnt/DATA7TB/llm_catalog/assets`), not to the in-repo `assets/`.
+
+## Disk Layout and Disk-Safety
+
+Everything the tool grows lives under **one operator-configurable base directory**, `storage.base_dir`, which defaults to:
+
+```text
+/mnt/DATA7TB/llm_catalog
+```
+
+Layout under that base:
+
+```text
+<base_dir>/
+  data/                       SQLite catalogue + WAL/SHM            <-- the only irreplaceable file
+    movie_catalog.sqlite
+  assets/
+    covers/                   downloaded TMDB/Fanart artwork
+    thumbnails/               generated JPEG/PNG/webp derivatives
+    frames/                   extracted representative video frames
+  state/scan_state.json       incremental rescan state
+  logs/                       rotated logs (when a file handler is installed)
+  tmp/                        large scratch space (storage.temp_dir)
+  gocache/                    (optional) Go build cache, see below
+```
+
+### Never write large data to the root filesystem
+
+The root filesystem on the reference workstation is **100 % full (~1.8 G free of 1.8 T)**. A full disk breaks SQLite writes, asset generation, and the Go build cache. Rules:
+
+- Do **not** point `storage.base_dir`, `database.path`, or `assets.root` at the repository, `$HOME`, `/tmp`, `/var`, or `/` — `validate()` logs a loud warning for `/tmp`, `/` and system directories, but it will not stop you.
+- Nothing in the repo (`./data`, `./assets`, `./logs`) is used for large data once the `storage` section is set.
+- **Go build cache and temp files must also be redirected** or builds fail on a full root:
+
+```bash
+export GOCACHE=/mnt/DATA7TB/llm_catalog/gocache
+export GOTMPDIR=/mnt/DATA7TB/llm_catalog/tmp
+export TMPDIR=/mnt/DATA7TB/llm_catalog/tmp   # also applies to ffmpeg/scan scratch
+go build ./...
+```
+
+Set the three variables in your shell profile (or a wrapper) so every build and every long scan inherits them. `TMPDIR` matters at runtime too: it must equal `storage.temp_dir` so transient extraction files never land on the root disk.
+
+### Growth is bounded: no whole-film buffering
+
+The tool never downloads or buffers a complete film. Video is **streamed** to `ffprobe`/`ffmpeg` over a loopback HTTP `Range` server that reads directly from the SMB endpoint, so analysis and frame extraction consume no persistent disk. Persistent growth is therefore limited to:
+
+- **cover art** (one original-resolution poster per movie, plus alternates),
+- **thumbnails** (derived from covers),
+- **frames** (a handful of stills per video, sampled per `assets.frame_sample_interval_seconds`).
+
+Everything in `assets/` is **regenerable** — cover art is re-downloadable from TMDB/Fanart.tv and frames can be re-extracted — so the whole `assets/` tree is safe to delete to reclaim space. Only `<base_dir>/data/movie_catalog.sqlite` is irreplaceable (losing it means a full rescan, not lost media).
+
+### Relocating storage
+
+Change `storage.base_dir` to move every derived path at once, or override a single component. Precedence, most specific first:
+
+| Location | Precedence |
+|---|---|
+| catalogue DB | `database.path` → `storage.database_path` → `<base_dir>/data/movie_catalog.sqlite` |
+| asset tree | `assets.root` → `storage.assets_root` → `<base_dir>/assets` |
+| logs | `logging.output` → `<base_dir>/logs/catalog.log` |
+| rescan state | `rescan.state_file` → `storage.state_file` → `<base_dir>/state/scan_state.json` |
+| scratch | `storage.temp_dir` → `<base_dir>/tmp` |
+| base | `storage.base_dir` → `/mnt/DATA7TB/llm_catalog` |
+
+The legacy values `./data/movie_catalog.sqlite`, `./assets`, `./logs/catalog.log` and `./data/scan_state.json` are treated as **“not set”**, so an untouched `config.yaml` follows the `storage` section automatically. Relative paths resolve against the current working directory and are then made absolute; a leading `~` expands to `$HOME`. `validate()` resolves defaults but creates nothing — directory creation belongs to the DB and asset layers.
+
+See [configuration.md](configuration.md#storage) for the full key reference.
 
 ## Backup & Restore
 
-The catalogue is a single SQLite file plus the `assets/` tree:
+The catalogue is a single SQLite file plus the assets tree:
 
 ```bash
+# Paths from the storage section by default
+BASE=/mnt/DATA7TB/llm_catalog
+
 # Consistent copy while the scanner is not running
-cp data/movie_catalog.sqlite data/movie_catalog.$(date +%F).bak
-tar -czf assets-$(date +%F).tar.gz assets/
+cp "$BASE/data/movie_catalog.sqlite" "$BASE/data/movie_catalog.$(date +%F).bak"
+tar -czf "$BASE/assets-$(date +%F).tar.gz" -C "$BASE" assets
 
 # Restore
-cp data/movie_catalog.2026-01-01.bak data/movie_catalog.sqlite
+cp "$BASE/data/movie_catalog.2026-01-01.bak" "$BASE/data/movie_catalog.sqlite"
 ```
 
-Losing `assets/` is recoverable — the cover and thumbnail files reappear on the next run that processes those movies. Losing `data/movie_catalog.sqlite` means a full rescan.
+Back up `data/movie_catalog.sqlite` before anything that rewrites the catalogue. Losing `assets/` is recoverable — the cover and thumbnail files reappear on the next run that processes those movies. Losing `data/movie_catalog.sqlite` means a full rescan.
 
 ## Known gaps
 
 - No resume-after-interruption: an endpoint that fails mid-walk is retried from its root on the next run.
 - `scan_logs` is never written, so per-endpoint scan history does not exist in the DB.
-- `logging.*`, `rescan.*` and `scanner.skip_unchanged` are parsed but unused; the DB `scan_state` table is the only change-detection state.
-- `reset-db` does not clean `assets/`, leaving orphaned covers and thumbnails on disk.
+- `logging.*` rotate settings and `scanner.skip_unchanged` are parsed but unused; the DB `scan_state` table is the only change-detection state. `storage.temp_dir` is resolved and exposed but nothing in the binary sets `TMPDIR` from it yet — export it yourself before long scans.
+- Nothing installs a rotating file log handler, so `logging.output` (defaulted under `<base_dir>/logs/`) is advisory only.
+- `reset-db` does not clean the assets tree, leaving orphaned covers and thumbnails on disk. The assets tree is regenerable, so deleting `<base_dir>/assets` is always safe.
