@@ -81,7 +81,7 @@ Legend: `[T]` = must have a test · `[P]` = parallelisable with siblings in the 
 - [x] T063 Full rescan of both SMB endpoints; integrity: 0 dup versions, 0 orphans,
       0 `total_versions` mismatches (SC-008).
 - [x] T064 Documentation sync: README, docs/, DECISIONS.md, WORK_LOG.md, MASTER_TODO.md (SC-009).
-- [ ] T065 Commit + push; SuperSpec review pass.
+- [x] T065 Commit + push; SuperSpec review pass.
 
 ## Dependencies
 
