@@ -212,8 +212,28 @@ Measured baseline: **~2.4 movies/minute** per live scan. Unacceptable for the st
 
 **Measured after the parallel pipeline: 10.86 movies/min — a 4.5× speedup**
 (bounded 240 s run in an isolated workspace on `/mnt/DATA7TB`, 44 movies / 44
-versions catalogued, exit 124 = the deliberate cap). This was measured with the
-parallel scanner alone, before the frame-sampling optimisation lands.
+versions catalogued, exit 124 = the deliberate cap). Confirmed again on the live
+scan: **168 → 222 movies in ~5.5 min (~10/min) with 18 concurrent
+ffprobe/ffmpeg processes**.
+
+Frame sampling was separately measured and fixed: a 4.21 GB / 70 min fixture
+served through a byte-counting range server went from **28.6 s / 277.3 MB** to
+**6.5 s / 114.0 MB** (4.4× faster, 59 % less data read) by bounding the sampling
+window instead of seeking across the whole runtime.
+
+### Concurrency integrity (live, under the parallel pipeline)
+
+| Check | Result |
+|---|---|
+| duplicate movies (title+year) | 0 |
+| duplicate version fingerprints | 0 |
+| duplicate version file paths | 0 |
+| duplicate assets per (version, path) | 0 |
+| dangling versions (missing movie) | 0 |
+| data races / panics / ERROR-level log lines | 0 |
+
+The only warnings are legitimate "not found in TMDB/OMDB" enrichment misses for
+obscure titles, which correctly end up `enrichment_status = partial`.
 
 Two independent causes being addressed in parallel:
 
