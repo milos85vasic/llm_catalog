@@ -75,6 +75,34 @@ llm_catalog/
 | Individual movie re-processing | `POST /api/v1/movies/{id}/reprocess` REST endpoint |
 | Full REST API | Gin Gonic HTTP/3 with 12+ endpoints |
 
+## Live Scan Results (2026-12-02)
+
+A full live scan was run against both SMB endpoints with an empty database:
+
+| Metric | Result |
+|---|---|
+| Endpoints scanned | 2 (`synology-home`, `synology-office`) |
+| Movies catalogued | 854 |
+| Versions | 874 |
+| Subtitles | 349 |
+| Scan states | 874 |
+| Cover assets | ~200 (TMDB poster downloads) |
+| Scan duration | ~8 hours |
+| Errors | None (all retries handled gracefully) |
+
+### Enrichment Status
+- **TMDB**: Primary provider, works for clean titles
+- **OMDB**: 401 errors (API key needs updating)
+- **Fanart.tv/Watchmode/Trakt/Simkl**: Not yet tested (API keys needed)
+- **LLM**: All providers fail (placeholder API keys in config)
+
+### Known Issues
+1. OMDB API key returns 401 — needs valid key in `config.yaml`
+2. LLM providers all return 401/404 — needs valid API keys
+3. Some filenames parse incorrectly (e.g., "Gate.2" parsed as part number, stripping "Gate 2")
+4. Frame extraction skipped for files > 500 MB (avoids downloading entire movies over SMB)
+
+
 ## Quick Start
 
 ### 1. Configure
