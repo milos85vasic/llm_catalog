@@ -826,14 +826,24 @@ func dedupeVersions(database *sql.DB) error {
 		if err != nil {
 			return fmt.Errorf("choose surviving version for %q: %w", pr.filePath, err)
 		}
-		if _, err := database.Exec(`
+		res, err := database.Exec(`
 			DELETE FROM movie_versions
 			WHERE movie_id = ? AND file_path = ? AND id <> ?
 			  AND NOT EXISTS (SELECT 1 FROM video_streams s WHERE s.version_id = movie_versions.id)
 			  AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.version_id = movie_versions.id)
 			  AND NOT EXISTS (SELECT 1 FROM subtitles t WHERE t.version_id = movie_versions.id)`,
-			pr.movieID, pr.filePath, keep); err != nil {
+			pr.movieID, pr.filePath, keep)
+		if err != nil {
 			return fmt.Errorf("delete duplicate versions for %q: %w", pr.filePath, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			// total_versions counted the duplicates, so it must be reconciled or the
+			// catalogue reports versions that were just deleted.
+			if _, err := database.Exec(
+				`UPDATE movies SET total_versions = (SELECT COUNT(*) FROM movie_versions WHERE movie_id = ?),
+					updated_at = ? WHERE id = ?`, pr.movieID, now(), pr.movieID); err != nil {
+				return fmt.Errorf("reconcile total_versions for movie %d: %w", pr.movieID, err)
+			}
 		}
 	}
 	return nil
