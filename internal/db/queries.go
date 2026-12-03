@@ -126,8 +126,8 @@ func UpsertMovieTx(tx *sql.Tx, m MovieRow) (int64, error) {
 			 local_poster_path, local_backdrop_path, local_logo_path, local_clearart_path, local_discart_path,
 			 enrichment_status, enrichment_version, last_enriched_at, enrichment_sources, subtitle_languages,
 			 quality, total_versions, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-			 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+			 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			m.CanonicalTitle, m.OriginalTitle, m.AlternativeTitles, m.Year, m.TMDBID, m.IMDBID, m.TVDBID,
 			m.Plot, m.Tagline, m.Language, m.OriginCountry, m.Genres, m.Keywords, m.Cast, m.Crew, m.Actors,
 			m.ScoreIMDB, m.ScoreRottenTomatoes, m.ScoreMetacritic, m.ScoreTMDb, m.Runtime, m.Certification,
@@ -175,7 +175,7 @@ func InsertVersionTx(tx *sql.Tx, v VersionRow) (int64, error) {
 			video_framerate, video_resolution, video_hdr, video_colorspace, video_chroma,
 			audio_tracks, subtitle_tracks, chapters, container_format, overall_bitrate,
 			duration_seconds, fingerprint, processing_status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.MovieID, v.EndpointID, v.DirectoryPath, v.FilePath, v.RemoteURL, v.Quality,
 		v.QualityLabel, v.QualityScore, v.SubtitleLanguages, v.CoverPath, v.ThumbnailLowPath,
 		v.ThumbnailHighPath, v.FramePaths, v.VideoCodec, v.VideoProfile, v.VideoBitrate,
@@ -327,7 +327,7 @@ func InsertVersion(database *sql.DB, v VersionRow) (int64, error) {
 			video_framerate, video_resolution, video_hdr, video_colorspace, video_chroma,
 			audio_tracks, subtitle_tracks, chapters, container_format, overall_bitrate,
 			duration_seconds, fingerprint, processing_status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.MovieID, v.EndpointID, v.DirectoryPath, v.FilePath, v.RemoteURL, v.Quality,
 		v.QualityLabel, v.QualityScore, v.SubtitleLanguages, v.CoverPath, v.ThumbnailLowPath,
 		v.ThumbnailHighPath, v.FramePaths, v.VideoCodec, v.VideoProfile, v.VideoBitrate,

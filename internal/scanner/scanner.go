@@ -37,6 +37,9 @@ type Scanner struct {
 	// llmMu guards sequential LLM execution.
 	llmMu sync.Mutex
 
+	// dbMu guards all database write operations (SQLite single-writer).
+	dbMu sync.Mutex
+
 	// filesProcessed counts files catalogued this run (for progress logging).
 	filesProcessed int
 	// filesMu guards filesProcessed.
@@ -365,7 +368,8 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	}
 
 	// Deterministic detection: parse title from filename
-	title, year, confidence := detectFromFilename(filepath.Base(filePath))
+	parsed := parser.ParseFilename(filepath.Base(filePath), filepath.Dir(filePath))
+	title, year, confidence := parsed.Title, parsed.Year, parsed.Confidence
 	fmt.Fprintf(os.Stderr, "DEBUG processVideoFile: file=%s title=%s year=%d confidence=%f\n", filePath, title, year, confidence)
 
 	threshold := s.cfg.Scanner.MetadataConfidenceThreshold
@@ -423,6 +427,9 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	}
 
 	// Atomic transaction: upsert movie + insert version together
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+
 	tx, err := s.database.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -468,9 +475,22 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	}
 
 	if s.cfg.Assets.GenerateVideoThumbnails {
-		framePaths, err = s.ast.GenerateFrames(int(movieID), filePath)
-		if err != nil {
-			slog.Warn("frame generation failed", "path", filePath, "error", err)
+		// Skip frame extraction for very large files (> 500 MB) to avoid
+		// downloading entire movies over SMB just for thumbnails.
+		if fileSize > 500*1024*1024 {
+			slog.Warn("skipping frame extraction for large file", "path", filePath, "size", fileSize)
+		} else {
+			// Download video locally for ffmpeg (SMB paths aren't accessible to ffmpeg)
+			localVideoPath, dlErr := s.downloadToTemp(share, filePath)
+			if dlErr != nil {
+				slog.Warn("video download for frame extraction failed", "path", filePath, "error", dlErr)
+			} else {
+				defer os.Remove(localVideoPath)
+				framePaths, err = s.ast.GenerateFrames(int(movieID), localVideoPath)
+				if err != nil {
+					slog.Warn("frame generation failed", "path", filePath, "error", err)
+				}
+			}
 		}
 	}
 
@@ -639,31 +659,28 @@ func (s *Scanner) computeFingerprint(share *smb2.Share, filePath string, fileSiz
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// detectFromFilename extracts a candidate title and year from a filename.
-func detectFromFilename(name string) (string, int, float64) {
-	base := strings.TrimSuffix(name, filepath.Ext(name))
-	base = strings.ReplaceAll(base, ".", " ")
-	base = strings.ReplaceAll(base, "_", " ")
-	base = strings.ReplaceAll(base, "-", " ")
-
-	year := 0
-	confidence := 0.5
-
-	parts := strings.Fields(base)
-	for i, p := range parts {
-		if len(p) == 4 {
-			if y := parseYear(p); y > 1900 && y < 2100 {
-				year = y
-				parts = append(parts[:i], parts[i+1:]...)
-				confidence = 0.8
-				break
-			}
-		}
+// downloadToTemp downloads a file from SMB to a temporary local path.
+func (s *Scanner) downloadToTemp(share *smb2.Share, filePath string) (string, error) {
+	data, err := smb.ReadFile(share, filePath)
+	if err != nil {
+		return "", fmt.Errorf("read file: %w", err)
 	}
 
-	title := strings.TrimSpace(strings.Join(parts, " "))
-	return title, year, confidence
+	base := filepath.Base(filePath)
+	ext := filepath.Ext(base)
+	tmpFile, err := os.CreateTemp("", "catalog-*"+ext)
+	if err != nil {
+		return "", fmt.Errorf("create temp: %w", err)
+	}
+	defer tmpFile.Close()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		return "", fmt.Errorf("write temp: %w", err)
+	}
+	return tmpFile.Name(), nil
 }
+
+// detectFromFilename removed — replaced by parser.ParseFilename which strips quality/release-group metadata.
 
 func parseYear(s string) int {
 	var y int

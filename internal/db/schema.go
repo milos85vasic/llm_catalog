@@ -217,7 +217,7 @@ func Open(path string) (*sql.DB, error) {
 		}
 	}
 
-	dsn := path + "?_journal_mode=WAL&_foreign_keys=on"
+	dsn := path + "?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=30000"
 	slog.Debug("opening database", "path", path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {

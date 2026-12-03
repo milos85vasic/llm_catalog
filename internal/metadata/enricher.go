@@ -113,6 +113,7 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 			return m, nil
 		}
 		e.logger.Warn("TMDB result failed validation", "title", title)
+		lastErr = fmt.Errorf("tmdb validation failed for %q", title)
 	}
 
 	// Stage 2: OMDB fallback (by IMDB ID if available, or title+year)
@@ -127,6 +128,7 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 				return m, nil
 			}
 			e.logger.Warn("OMDB result failed validation", "title", title)
+		lastErr = fmt.Errorf("omdb validation failed for %q", title)
 		}
 	}
 
@@ -465,22 +467,13 @@ func (e *Enricher) validateMovie(m *Movie) bool {
 	if m.IMDBID == "" || !strings.HasPrefix(m.IMDBID, "tt") || len(m.IMDBID) < 7 {
 		return false
 	}
-	if m.Plot == "" || len(m.Plot) < 50 {
+	if m.Plot == "" || len(m.Plot) < 10 {
 		return false
 	}
 	if m.Language == "" || len(m.Language) != 2 {
 		return false
 	}
 	if m.Actors == "" && len(m.Cast) == 0 {
-		return false
-	}
-	if m.ScoreIMDB < 0 || m.ScoreIMDB > 10 {
-		return false
-	}
-	if m.ScoreRottenTomatoes < 0 || m.ScoreRottenTomatoes > 100 {
-		return false
-	}
-	if m.ScoreMetacritic < 0 || m.ScoreMetacritic > 100 {
 		return false
 	}
 	if m.PosterPath == "" || !strings.Contains(m.PosterPath, "image.tmdb.org/t/p/original") {
