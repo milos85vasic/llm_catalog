@@ -513,4 +513,19 @@ These are behaviours the code does not implement today, listed so the docs do no
 
 ## License
 
-Private — internal use only.
+Licensed under the **Apache License, Version 2.0**. The full text is in [LICENSE](LICENSE).
+
+Copyright 2026 Милош Васић.
+
+Unless required by applicable law or agreed to in writing, software distributed under the
+License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either
+express or implied. See the License for the specific language governing permissions and
+limitations under the License.
+
+Two notes so the licensing position is unambiguous:
+
+- `submodules/constitution` is a separate, pinned repository with its own licence; the Apache
+  terms above cover the code in this repository, not the submodule's contents.
+- Per-file SPDX headers are deliberately not stamped across the tree. The Apache text applies by
+  virtue of this LICENSE file and this section, and sprinkling headers on sixty files would add
+  noise without adding permission that is not already granted.
