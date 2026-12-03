@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -15,9 +16,12 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hirochachacha/go-smb2"
@@ -69,6 +73,114 @@ func (s *Scanner) SetSMBClient(client *smb.Client) {
 	s.smb = client
 }
 
+// videoWorkItem is one video file handed from the directory producer to a worker.
+type videoWorkItem struct {
+	path    string
+	size    int64
+	modTime time.Time
+}
+
+// defaultMaxWorkers caps the per-endpoint worker pool when scanner.worker_count
+// is not set. Enrichment is dominated by network I/O (SMB reads, ffprobe, HTTP
+// provider calls), so a small pool already saturates the link without burying
+// the single LLM slot in queued work.
+const defaultMaxWorkers = 8
+
+// defaultMaxListings caps concurrent SMB directory listings when the endpoint
+// does not set max_concurrent_listings.
+const defaultMaxListings = 8
+
+// scanWorkerCount resolves the worker pool size for one endpoint:
+// scanner.worker_count wins when set, otherwise min(defaultMaxWorkers, NumCPU).
+func (s *Scanner) scanWorkerCount() int {
+	if workers := s.cfg.Scanner.WorkerCount; workers > 0 {
+		return workers
+	}
+	workers := runtime.NumCPU()
+	if workers > defaultMaxWorkers {
+		workers = defaultMaxWorkers
+	}
+	return max(workers, 1)
+}
+
+// listingWorkerCount resolves how many directory listings may run at once.
+func (s *Scanner) listingWorkerCount(ep config.Endpoint) int {
+	if listings := ep.MaxConcurrentListings; listings > 0 {
+		return listings
+	}
+	return defaultMaxListings
+}
+
+// runWorkerPool is a bounded producer/consumer pipeline.
+//
+// produce publishes work items on out and must return when the work (or ctx) is
+// done; runWorkerPool owns the channel and closes it exactly once. Workers only
+// exit after out is closed, so a producer blocked on a send is never abandoned:
+// on cancellation workers keep draining out while skipping the actual work.
+//
+// A consume error is recorded but never stops the pool — one bad file must not
+// abandon the rest of a library — and every goroutine is joined before return.
+func runWorkerPool[T any](
+	ctx context.Context,
+	workers int,
+	produce func(ctx context.Context, out chan<- T) error,
+	consume func(ctx context.Context, item T) error,
+) error {
+	if workers < 1 {
+		workers = 1
+	}
+
+	out := make(chan T, workers)
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	record := func(err error) {
+		if err == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		errMu.Unlock()
+	}
+
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			// Range until close: draining on cancellation keeps the producer
+			// unblocked and guarantees no goroutine outlives runWorkerPool.
+			for item := range out {
+				if ctx.Err() != nil {
+					continue
+				}
+				record(consume(ctx, item))
+			}
+		}()
+	}
+
+	produceErr := produce(ctx, out)
+	close(out)
+	wg.Wait()
+
+	errMu.Lock()
+	consumeErr := firstErr
+	errMu.Unlock()
+
+	switch {
+	case produceErr != nil && consumeErr != nil:
+		return errors.Join(produceErr, consumeErr)
+	case produceErr != nil:
+		return produceErr
+	default:
+		return consumeErr
+	}
+}
+
 // Scan walks all configured endpoints, parallelized by root division.
 func (s *Scanner) Scan(rescanOnly bool) error {
 	slog.Info("starting scan", "rescan_only", rescanOnly, "endpoints", len(s.cfg.Endpoints))
@@ -91,6 +203,11 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 		slog.Info("reclaimed movies left by an interrupted run", "count", removed)
 	}
 
+	// SIGINT/SIGTERM cancels the walk; in-flight files abort through ctx, the
+	// worker pools drain, and every goroutine is joined before Scan returns.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(s.cfg.Endpoints))
 
@@ -102,7 +219,7 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 				slog.Warn("endpoint disabled, skipping", "id", endpoint.ID, "root", endpoint.Root)
 				return
 			}
-			if err := s.scanEndpoint(context.Background(), endpoint, rescanOnly); err != nil {
+			if err := s.scanEndpoint(ctx, endpoint, rescanOnly); err != nil {
 				errCh <- fmt.Errorf("endpoint %s: %w", endpoint.ID, err)
 			}
 		}(ep)
@@ -119,8 +236,19 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 		slog.Error("scan error", "error", err)
 	}
 
-	slog.Info("scan complete")
+	if ctx.Err() != nil {
+		slog.Warn("scan interrupted", "processed", s.processedCount())
+	} else {
+		slog.Info("scan complete", "processed", s.processedCount())
+	}
 	return firstErr
+}
+
+// processedCount returns how many video files this run has dispatched.
+func (s *Scanner) processedCount() int {
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
+	return s.filesProcessed
 }
 
 func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOnly bool) error {
@@ -204,50 +332,169 @@ func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOn
 	if err != nil {
 		return fmt.Errorf("collect division dirs: %w", err)
 	}
-
-	if len(divDirs) <= 1 {
-		return s.walkDirectory(ctx, ep, share, startPath, rescanOnly)
+	roots := dedupePaths(divDirs)
+	if len(roots) == 0 {
+		roots = []string{startPath}
 	}
 
-	// Process each division directory in its own goroutine, limited by worker count
-	var divWg sync.WaitGroup
-	divErrCh := make(chan error, len(divDirs))
+	// One bounded pipeline per endpoint: a producer walks directories (listings
+	// bounded by max_concurrent_listings) and a worker pool enriches each video
+	// file. Division directories are just multiple producer roots, so a library
+	// with one deep tree and one flat tree both saturate the same worker count.
+	workers := s.scanWorkerCount()
+	listings := s.listingWorkerCount(ep)
+	slog.Info("scanning endpoint pipeline", "id", ep.ID, "workers", workers,
+		"listings", listings, "roots", len(roots))
 
-	workerCount := s.cfg.Scanner.WorkerCount
-	if workerCount <= 0 {
-		workerCount = 4
-	}
-	sem := make(chan struct{}, workerCount)
-
-	for _, divDir := range divDirs {
-		sem <- struct{}{} // acquire slot
-		divWg.Add(1)
-		go func(dir string) {
-			defer divWg.Done()
-			defer func() { <-sem }() // release slot
-			if err := s.walkDirectory(ctx, ep, share, dir, rescanOnly); err != nil {
-				divErrCh <- fmt.Errorf("division dir %q: %w", dir, err)
+	return runWorkerPool(ctx, workers,
+		func(ctx context.Context, out chan<- videoWorkItem) error {
+			return s.produceVideoFiles(ctx, share, roots, listings, out)
+		},
+		func(ctx context.Context, item videoWorkItem) error {
+			count := s.recordProcessed()
+			if count%10 == 0 {
+				slog.Info("scan progress", "files_processed", count, "path", item.path)
 			}
-		}(divDir)
-	}
+			if err := s.processVideoFile(ctx, ep, share, item.path, item.size, item.modTime, rescanOnly); err != nil {
+				slog.Warn("failed to process video file", "path", item.path, "error", err)
+			}
+			return nil
+		},
+	)
+}
 
-	divWg.Wait()
-	close(divErrCh)
+// recordProcessed increments the run counter and returns the new total.
+func (s *Scanner) recordProcessed() int {
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
+	s.filesProcessed++
+	return s.filesProcessed
+}
 
-	var firstErr error
-	for err := range divErrCh {
-		if firstErr == nil {
-			firstErr = err
+// dedupePaths removes duplicate roots while preserving order, so overlapping
+// division directories cannot dispatch the same file twice.
+func dedupePaths(paths []string) []string {
+	seen := make(map[string]struct{}, len(paths))
+	unique := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if _, ok := seen[path]; ok {
+			continue
 		}
-		slog.Error("division scan error", "error", err)
+		seen[path] = struct{}{}
+		unique = append(unique, path)
+	}
+	return unique
+}
+
+// produceVideoFiles walks every directory under roots breadth-first and emits
+// each video file exactly once.
+//
+// Directory listings within one level run with bounded parallelism
+// (max_concurrent_listings); the level is joined before descending so memory
+// stays proportional to a single level rather than the whole tree. A visited
+// set guarantees a directory is enqueued once even if the share exposes cycles
+// or overlapping roots, which is what keeps the work list exactly-once.
+func (s *Scanner) produceVideoFiles(ctx context.Context, share *smb2.Share, roots []string, listings int, out chan<- videoWorkItem) error {
+	if listings < 1 {
+		listings = 1
 	}
 
-	return firstErr
+	visited := make(map[string]struct{}, len(roots))
+	frontier := make([]string, 0, len(roots))
+	for _, root := range roots {
+		if _, ok := visited[root]; ok {
+			continue
+		}
+		visited[root] = struct{}{}
+		frontier = append(frontier, root)
+	}
+
+	sem := make(chan struct{}, listings)
+	// results is sized to the whole level so a goroutine finishing after
+	// cancellation can always deliver without blocking.
+	results := make(chan []string, len(frontier))
+
+	for len(frontier) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		var wg sync.WaitGroup
+
+		for _, dir := range frontier {
+			if err := ctx.Err(); err != nil {
+				wg.Wait()
+				return err
+			}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				wg.Wait()
+				return ctx.Err()
+			}
+
+			wg.Add(1)
+			go func(dir string) {
+				var subdirs []string
+				defer wg.Done()
+				defer func() { <-sem }()
+				defer func() { results <- subdirs }()
+				subdirs = s.emitVideosInDir(ctx, share, dir, out)
+			}(dir)
+		}
+		wg.Wait()
+		close(results)
+
+		frontier = frontier[:0]
+		for subdirs := range results {
+			for _, subdir := range subdirs {
+				if _, ok := visited[subdir]; ok {
+					continue
+				}
+				visited[subdir] = struct{}{}
+				frontier = append(frontier, subdir)
+			}
+		}
+		results = make(chan []string, len(frontier))
+	}
+
+	return nil
+}
+
+// emitVideosInDir lists one directory, sends every video file to out, and
+// returns the subdirectories to descend into. An unreadable directory is logged
+// and skipped, matching the previous behaviour of continuing the walk.
+func (s *Scanner) emitVideosInDir(ctx context.Context, share *smb2.Share, dir string, out chan<- videoWorkItem) []string {
+	entries, err := smb.ListDir(share, dir)
+	if err != nil {
+		slog.Warn("failed to list directory", "path", dir, "error", err)
+		return nil
+	}
+
+	var subdirs []string
+	for _, entry := range entries {
+		fullPath := filepath.Join(dir, entry.Name)
+		if entry.IsDir {
+			subdirs = append(subdirs, fullPath)
+			continue
+		}
+		if !isVideoFile(entry.Name, s.cfg.Scanner.VideoExtensions) {
+			continue
+		}
+
+		item := videoWorkItem{path: fullPath, size: entry.Size, modTime: entry.ModTime}
+		select {
+		case out <- item:
+		case <-ctx.Done():
+			return subdirs
+		}
+	}
+
+	return subdirs
 }
 
 // collectDivisionDirs returns subdirectories at the given depth for root division.
 func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]string, error) {
-
 	if depth <= 1 {
 		return []string{startPath}, nil
 	}
@@ -274,49 +521,6 @@ func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]stri
 		return []string{startPath}, nil
 	}
 	return dirs, nil
-}
-
-func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, share *smb2.Share, dirPath string, rescanOnly bool) error {
-
-	entries, err := smb.ListDir(share, dirPath)
-	if err != nil {
-		slog.Warn("failed to list directory", "path", dirPath, "error", err)
-		return nil // skip unreadable dirs, continue
-	}
-	slog.Info("walkDirectory entries", "path", dirPath, "count", len(entries))
-
-	for _, entry := range entries {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		fullPath := filepath.Join(dirPath, entry.Name)
-
-		if entry.IsDir {
-			if err := s.walkDirectory(ctx, ep, share, fullPath, rescanOnly); err != nil {
-				return err
-			}
-			continue
-		}
-
-		if !isVideoFile(entry.Name, s.cfg.Scanner.VideoExtensions) {
-			continue
-		}
-
-		s.filesMu.Lock()
-		s.filesProcessed++
-		count := s.filesProcessed
-		s.filesMu.Unlock()
-		if count%10 == 0 {
-			slog.Info("scan progress", "files_processed", count, "path", fullPath)
-		}
-
-		if err := s.processVideoFile(ctx, ep, share, fullPath, entry.Size, entry.ModTime, rescanOnly); err != nil {
-			slog.Warn("failed to process video file", "path", fullPath, "error", err)
-		}
-	}
-
-	return nil
 }
 
 func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, share *smb2.Share, filePath string, fileSize int64, modTime time.Time, rescanOnly bool) error {

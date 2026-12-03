@@ -1,11 +1,12 @@
 {
-  "ignore": [
-    "submodules/**",
-    "assets/**",
-    "data/**",
-    "logs/**",
-    "*.sqlite",
-    "*.sqlite-wal",
-    "*.sqlite-shm"
-  ]
+  "rules": {
+    "markdownlint": {
+      "ignorePaths": ["submodules/**", "assets/**", "data/**", "logs/**"]
+    }
+  },
+  "excludePaths": {
+    "vendored": ["submodules/**"],
+    "generated": ["assets/**", "data/**", "logs/**"],
+    "database": ["*.sqlite", "*.sqlite-wal", "*.sqlite-shm"]
+  }
 }

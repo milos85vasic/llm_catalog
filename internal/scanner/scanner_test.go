@@ -1,15 +1,22 @@
 package scanner
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"llm-catalog/internal/analyzer"
+	"llm-catalog/internal/config"
 	"llm-catalog/internal/db"
 	"llm-catalog/internal/metadata"
 
@@ -426,5 +433,276 @@ func TestMovieRowFromMovie_NoTMDBIsPartial(t *testing.T) {
 	}
 	if row.Genres != "" {
 		t.Errorf("empty genres should stay empty (NULL), got %q", row.Genres)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// runWorkerPool dispatch tests
+//
+// These exercise the bounded producer/consumer machinery directly, with no SMB
+// involvement, so they can prove exactly-once delivery, bounded concurrency,
+// per-item error isolation, and leak-free cancellation under -race.
+// ---------------------------------------------------------------------------
+
+// TestRunWorkerPoolProcessesEveryItemExactlyOnce drives the pool with several
+// hundred synthetic items and asserts each one is consumed exactly once while
+// never exceeding the configured worker count.
+func TestRunWorkerPoolProcessesEveryItemExactlyOnce(t *testing.T) {
+	const (
+		itemCount = 500
+		workers   = 4
+	)
+
+	var (
+		mu       sync.Mutex
+		seen     = make(map[int]int, itemCount)
+		inFlight atomic.Int64
+		highMark atomic.Int64
+	)
+
+	produce := func(ctx context.Context, out chan<- int) error {
+		for i := 0; i < itemCount; i++ {
+			select {
+			case out <- i:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+
+	consume := func(ctx context.Context, item int) error {
+		current := inFlight.Add(1)
+		for {
+			peak := highMark.Load()
+			if current <= peak || highMark.CompareAndSwap(peak, current) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+
+		// Hold the slot briefly so concurrent workers genuinely overlap.
+		time.Sleep(time.Millisecond)
+
+		mu.Lock()
+		seen[item]++
+		mu.Unlock()
+		return nil
+	}
+
+	if err := runWorkerPool(context.Background(), workers, produce, consume); err != nil {
+		t.Fatalf("runWorkerPool returned error: %v", err)
+	}
+
+	if len(seen) != itemCount {
+		t.Fatalf("processed %d distinct items, want %d", len(seen), itemCount)
+	}
+	for item := 0; item < itemCount; item++ {
+		if got := seen[item]; got != 1 {
+			t.Errorf("item %d processed %d times, want exactly once", item, got)
+		}
+	}
+
+	if peak := highMark.Load(); peak > int64(workers) {
+		t.Errorf("observed %d concurrent workers, want at most %d", peak, workers)
+	}
+}
+
+// TestRunWorkerPoolBoundedConcurrencySingleWorker confirms the floor case: with
+// one worker the high-water mark never exceeds one.
+func TestRunWorkerPoolBoundedConcurrencySingleWorker(t *testing.T) {
+	const itemCount = 50
+
+	var (
+		inFlight atomic.Int64
+		highMark atomic.Int64
+	)
+
+	produce := func(ctx context.Context, out chan<- int) error {
+		for i := 0; i < itemCount; i++ {
+			select {
+			case out <- i:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+
+	consume := func(ctx context.Context, item int) error {
+		current := inFlight.Add(1)
+		for {
+			peak := highMark.Load()
+			if current <= peak || highMark.CompareAndSwap(peak, current) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+		time.Sleep(time.Millisecond)
+		return nil
+	}
+
+	if err := runWorkerPool(context.Background(), 1, produce, consume); err != nil {
+		t.Fatalf("runWorkerPool returned error: %v", err)
+	}
+	if peak := highMark.Load(); peak > 1 {
+		t.Errorf("observed %d concurrent workers with workers=1", peak)
+	}
+}
+
+// TestRunWorkerPoolItemErrorsDoNotAbortOthers proves one failing item neither
+// stops the remaining work nor loses the error.
+func TestRunWorkerPoolItemErrorsDoNotAbortOthers(t *testing.T) {
+	const itemCount = 100
+
+	var (
+		mu        sync.Mutex
+		processed []int
+	)
+
+	produce := func(ctx context.Context, out chan<- int) error {
+		for i := 0; i < itemCount; i++ {
+			select {
+			case out <- i:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+
+	consume := func(ctx context.Context, item int) error {
+		mu.Lock()
+		processed = append(processed, item)
+		mu.Unlock()
+		if item%7 == 0 {
+			return errors.New("synthetic per-item failure")
+		}
+		return nil
+	}
+
+	err := runWorkerPool(context.Background(), 4, produce, consume)
+	if err == nil {
+		t.Fatal("expected an error from the failing items, got nil")
+	}
+	mu.Lock()
+	count := len(processed)
+	mu.Unlock()
+	if count != itemCount {
+		t.Errorf("processed %d items, want all %d despite per-item errors", count, itemCount)
+	}
+}
+
+// TestRunWorkerPoolProducerErrorIsReturned confirms a producer failure surfaces
+// after the already-queued items are drained.
+func TestRunWorkerPoolProducerErrorIsReturned(t *testing.T) {
+	producerErr := errors.New("listing failed")
+
+	produce := func(ctx context.Context, out chan<- int) error {
+		out <- 1
+		out <- 2
+		return producerErr
+	}
+	consume := func(ctx context.Context, item int) error { return nil }
+
+	err := runWorkerPool(context.Background(), 2, produce, consume)
+	if !errors.Is(err, producerErr) {
+		t.Fatalf("got %v, want %v", err, producerErr)
+	}
+}
+
+// TestRunWorkerPoolCancellationReturnsPromptlyAndLeaksNoGoroutines confirms a
+// cancelled run stops quickly, leaves no goroutines behind, and does not block
+// a producer mid-send.
+func TestRunWorkerPoolCancellationReturnsPromptlyAndLeaksNoGoroutines(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var handled atomic.Int64
+	produce := func(ctx context.Context, out chan<- int) error {
+		for i := 0; ; i++ {
+			select {
+			case out <- i:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	consume := func(ctx context.Context, item int) error {
+		if handled.Add(1) == 20 {
+			cancel()
+		}
+		return nil
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- runWorkerPool(ctx, 4, produce, consume)
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runWorkerPool did not return within 5s of cancellation")
+	}
+
+	// Allow cancelled goroutines a brief settle window before comparing counts.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if runtime.NumGoroutine() <= baseline {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutine leak: %d goroutines, baseline was %d",
+				runtime.NumGoroutine(), baseline)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestScanWorkerCountHonoursConfigConfigAndDefault verifies the worker-count
+// resolution rules: explicit config wins, otherwise the capped default.
+func TestScanWorkerCountHonoursConfigConfigAndDefault(t *testing.T) {
+	s := &Scanner{cfg: &config.Config{}}
+	if got := s.scanWorkerCount(); got != min(runtime.NumCPU(), defaultMaxWorkers) {
+		t.Errorf("default worker count = %d, want min(NumCPU, %d)", got, defaultMaxWorkers)
+	}
+
+	s.cfg.Scanner.WorkerCount = 17
+	if got := s.scanWorkerCount(); got != 17 {
+		t.Errorf("explicit worker count = %d, want 17", got)
+	}
+}
+
+// TestListingWorkerCountHonoursEndpoint verifies max_concurrent_listings
+// resolution, falling back to the default when the endpoint omits it.
+func TestListingWorkerCountHonoursEndpoint(t *testing.T) {
+	s := &Scanner{cfg: &config.Config{}}
+
+	if got := s.listingWorkerCount(config.Endpoint{}); got != defaultMaxListings {
+		t.Errorf("default listing count = %d, want %d", got, defaultMaxListings)
+	}
+	if got := s.listingWorkerCount(config.Endpoint{MaxConcurrentListings: 3}); got != 3 {
+		t.Errorf("endpoint listing count = %d, want 3", got)
+	}
+}
+
+// TestDedupePathsRemovesDuplicatesKeepsOrder guards the exactly-once property at
+// the root level: overlapping division roots must not both walk the same dir.
+func TestDedupePathsRemovesDuplicatesKeepsOrder(t *testing.T) {
+	got := dedupePaths([]string{"/a", "/b", "/a", "/c", "/b"})
+	want := []string{"/a", "/b", "/c"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
 	}
 }

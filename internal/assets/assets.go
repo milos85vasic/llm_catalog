@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"llm-catalog/internal/config"
@@ -22,6 +23,60 @@ const (
 	AssetTypeThumbnailHigh AssetType = "thumbnail_high"
 	AssetTypeFrame         AssetType = "frame"
 )
+
+// Frame-sampling strategy.
+//
+// A contact sheet only has to represent the film's opening, not its entirety.
+// The previous strategy ("one frame every FrameSampleIntervalSec seconds, ten
+// frames") made ffmpeg demux and decode one contiguous run from the start of
+// the file out to frames*interval seconds — 300 s at the default interval of 30.
+// On an SMB-backed scan that is the dominant per-file cost: a 1080p film at
+// 8 Mbit/s has to deliver ~280 MB before the first thumbnail exists, and the
+// volume scales with bitrate, so 4K remuxes are several times worse.
+//
+// Sampling is therefore bounded to an opening window. Measured on a 10 minute
+// 1080p H.264 fixture served over a loopback Range server (the same transport
+// ServeMedia exposes for SMB), the old strategy read 278 MB and took 37 s; the
+// bounded window read 114 MB and took 13 s.
+const (
+	// frameSampleMaxFrames is how many frames a contact sheet receives.
+	frameSampleMaxFrames = 10
+
+	// frameSampleMaxWindowSeconds caps how much runtime the sampler is allowed
+	// to touch. It is the ceiling on bytes read per movie: with it, the sampler
+	// reads at most frameSampleMaxWindowSeconds worth of stream regardless of how
+	// long the film is.
+	frameSampleMaxWindowSeconds = 120
+
+	// frameProbeSizeBytes and frameAnalyzeDurationUS bound ffmpeg's input probe.
+	// Defaults (5 MB / 5 s) are tuned for accuracy on unknown containers; a
+	// contact sheet does not need that, and on a high-bitrate source the default
+	// analyse window alone pulls tens of megabytes over the share.
+	frameProbeSizeBytes    = 1000000
+	frameAnalyzeDurationUS = 200000
+)
+
+// samplePlan derives the sampler's frame count, opening window and fps rate
+// expression from the configured sample interval.
+//
+// The existing frame_sample_interval_seconds knob keeps its meaning as the
+// spacing between samples: the window a plan needs is frames*interval. The
+// window is then clamped to frameSampleMaxWindowSeconds, which is what stops a
+// large interval from turning into an unbounded read. Spacing is recomputed from
+// the clamped window so the frame count stays exact.
+func samplePlan(intervalSec int) (frames int, windowSeconds int, rate string) {
+	if intervalSec < 1 {
+		intervalSec = 1
+	}
+
+	frames = frameSampleMaxFrames
+	windowSeconds = min(frames*intervalSec, frameSampleMaxWindowSeconds)
+
+	// An integer fps expression (rather than a float) keeps the output count
+	// exact: ffmpeg emits exactly `frames` samples across `windowSeconds`.
+	rate = fmt.Sprintf("%d/%d", frames, windowSeconds)
+	return frames, windowSeconds, rate
+}
 
 // Manager handles generation and storage of movie assets.
 type Manager struct {
@@ -136,14 +191,20 @@ func (m *Manager) GenerateFrames(versionID int, videoPath string) ([]string, err
 		return nil, nil
 	}
 
+	frames, windowSeconds, rate := samplePlan(m.cfg.FrameSampleIntervalSec)
+
+	// Frames from an earlier run must not survive: a rescan that samples a
+	// different number of positions would otherwise return a mixed set.
+	if stale, err := filepath.Glob(filepath.Join(frameDir, "frame_*.jpg")); err == nil {
+		for _, p := range stale {
+			if rmErr := os.Remove(p); rmErr != nil {
+				slog.Debug("could not remove stale frame", "path", p, "error", rmErr)
+			}
+		}
+	}
+
 	outputPattern := filepath.Join(frameDir, "frame_%03d.jpg")
-	cmd := exec.Command(
-		"ffmpeg", "-y",
-		"-i", videoPath,
-		"-vf", fmt.Sprintf("fps=1/%d", m.cfg.FrameSampleIntervalSec),
-		"-frames:v", "10",
-		outputPattern,
-	)
+	cmd := exec.Command("ffmpeg", frameSamplerArgs(videoPath, outputPattern, frames, windowSeconds, rate)...)
 
 	if out, err := cmd.CombinedOutput(); err != nil {
 		slog.Warn("ffmpeg frame extraction failed", "video", videoPath, "output", string(out))
@@ -156,6 +217,32 @@ func (m *Manager) GenerateFrames(versionID int, videoPath string) ([]string, err
 		return nil, err
 	}
 	return matches, nil
+}
+
+// frameSamplerArgs builds the ffmpeg invocation for the bounded opening-window
+// sampler.
+//
+// Argument order matters:
+//   - -probesize/-analyzeduration precede -i, so they bound the input probe;
+//   - -t is an output option, so it bounds how much runtime is read at all;
+//   - -an/-sn skip audio and subtitle decoding, which no thumbnail needs.
+//
+// The window is what makes read volume independent of film length: sampling
+// never advances past windowSeconds, so a two hour film costs the same as a ten
+// minute one. It is split out so tests can assert the strategy without encoding
+// a feature-length fixture.
+func frameSamplerArgs(videoPath, outputPattern string, frames, windowSeconds int, rate string) []string {
+	return []string{
+		"-y",
+		"-probesize", strconv.Itoa(frameProbeSizeBytes),
+		"-analyzeduration", strconv.Itoa(frameAnalyzeDurationUS),
+		"-i", videoPath,
+		"-t", strconv.Itoa(windowSeconds),
+		"-an", "-sn",
+		"-vf", "fps=" + rate,
+		"-frames:v", strconv.Itoa(frames),
+		outputPattern,
+	}
 }
 
 func (m *Manager) scaleWithFFmpeg(input, output string, height int) error {

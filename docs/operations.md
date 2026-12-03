@@ -309,27 +309,95 @@ Recovery decision guide:
 - **Database recoverable from backup** → stop the scanner and API, restore `movie_catalog.sqlite` (and its `-wal` if you backed it up that way), then run `rescan` to pick up whatever was catalogued after the backup.
 - **Media library changed** → not a recovery scenario; `rescan` handles new and changed files via fingerprints.
 
-## Continuous Integration
+## Local CI
 
-`.github/workflows/ci.yml` runs on pushes to `main`, on pull requests, and on manual dispatch. It never needs a database, an SMB share, or `config.yaml`: `config.yaml` and `llm.yaml` are git-ignored because they hold real credentials, so CI must work from a checkout that has only the `.example` templates.
+**CI runs only on this host.** Hosted runners are excluded by operator policy, so
+this repository has no `.github/workflows/` and no `.gitlab-ci.yml`. A hosted
+workflow (`ci.yml`) did briefly exist and was **removed deliberately by operator
+decision** — do not re-add it, and do not "helpfully" restore a GitHub Actions or
+GitLab pipeline. The local runner in `scripts/ci-local.sh` replaces it and is the
+single supported way to validate a change.
 
-| Job | Enforces |
+The runner never needs a database, an SMB share, or `config.yaml`: both
+`config.yaml` and `llm.yaml` are git-ignored because they hold real credentials,
+so CI must work from a checkout that has only the `.example` templates. The
+runner never reads or prints either file.
+
+### What it enforces
+
+| Stage | Enforces |
 |---|---|
-| `build` | `go build ./...` and `go vet ./...` succeed. Go version comes from `go.mod` via `actions/setup-go` `go-version-file` |
-| `test` | `go test -race ./... -count=1` passes. No artifacts are uploaded; a failure fails the job |
-| `lint` | `gofmt -l` over the repository's tracked Go files is empty, and `shellcheck` passes on `catalog-scan` and `test_phase1.sh` |
-| `phase1-suite` | **Manual dispatch only, `continue-on-error: true`.** Runs `test_phase1.sh` when `SMB_USERNAME`/`SMB_PASSWORD` repository secrets exist |
+| `fmt` | `gofmt -l` over the repository's **tracked** `.go` files is empty. Unformatted files are printed and the stage fails |
+| `build` | `go build ./...` succeeds |
+| `vet` | `go vet ./...` succeeds |
+| `test` | `go test ./... -count=1` passes, or `go test -race ./... -count=1` when `--race` is given |
+| `shellcheck` | `shellcheck test_phase1.sh catalog-scan` passes. If `shellcheck` is not installed this is reported as **SKIP**, not as a pass |
+| `phase1` | `./test_phase1.sh`, **only when `--phase1` is passed** |
 
-The `phase1-suite` job is deliberately non-blocking: the suite drives a real scan against live SMB endpoints and deletes/restores the catalogue database, so it cannot run on a stock hosted runner. When the secrets are absent it emits a `SKIPPED — nothing was tested` warning and a step summary saying so; it never reports a pass it did not earn. It is also not a substitute for the deterministic jobs — those are the gate.
-
-Run the same checks locally before pushing:
+### How to run it
 
 ```bash
-export GOCACHE=/mnt/DATA7TB/llm_catalog/gocache TMPDIR=/mnt/DATA7TB/llm_catalog/tmp
-go build ./... && go vet ./... && go test ./... -count=1
-git ls-files -z '*.go' | xargs -0 -r gofmt -l
-shellcheck catalog-scan test_phase1.sh
+make ci                 # the gate: fmt, build, vet, test, shellcheck
+make ci-race            # same, with the test stage under the race detector
+./scripts/ci-local.sh   # equivalent to `make ci`
 ```
+
+Individual stages, useful while iterating:
+
+```bash
+make fmt      # gofmt check only      make lint   # gofmt + shellcheck
+make build    # go build only         make test   # go test only
+make fmt-fix  # rewrite files with gofmt
+```
+
+Useful flags on `scripts/ci-local.sh` directly:
+
+```bash
+./scripts/ci-local.sh --race       # go test -race ./... -count=1
+./scripts/ci-local.sh --verbose    # echo each command, print the Go environment
+./scripts/ci-local.sh --help       # usage
+```
+
+The script prints a section per stage and ends with a summary giving each stage's
+result and elapsed time. It exits non-zero if any stage failed, so it is safe to
+use directly in a pre-push hook.
+
+### `--phase1` is off by default
+
+`./test_phase1.sh` needs a **live SMB share with real credentials** and is slow: it
+drives a real scan and deletes/restores the catalogue database. It is therefore
+not part of the default gate.
+
+When it does not run, the summary reports the stage as **SKIP** with the reason,
+never as PASS — a skipped Phase 1 run is not evidence that the suite passes. Run
+it deliberately when you have a reachable share:
+
+```bash
+make ci-phase1
+# or: ./scripts/ci-local.sh --phase1
+```
+
+### Why the cache and temp directories are redirected
+
+This host's root filesystem has been at 100% capacity, and a full root breaks the
+whole machine rather than one build. Go's build cache and temp files default to
+`$HOME/.cache/go-build` and `/tmp`, both on that root filesystem. Before any Go
+command, the runner therefore exports:
+
+```bash
+export GOCACHE=/mnt/DATA7TB/llm_catalog/gocache
+export TMPDIR=/mnt/DATA7TB/llm_catalog/tmp
+export GOTMPDIR=/mnt/DATA7TB/llm_catalog/tmp
+```
+
+and creates those directories if missing. It refuses to run if either path would
+resolve onto the root filesystem, so a typo cannot silently fill it. Every
+`make` target delegates to the script, so no entry point can run Go with the
+default root-filesystem cache.
+
+The only network the runner may need is Go module downloads; module cache location
+is not changed.
+
 
 ## Known gaps
 

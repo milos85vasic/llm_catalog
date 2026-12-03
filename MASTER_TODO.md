@@ -205,6 +205,64 @@ During the audit another session pruned `~/.cache/claude-tmp`, taking root from
       (~75 G), pruning other projects' git worktrees. Those belong to other work on
       this machine and must be the operator's decision, not an autonomous agent's.
 
+## Throughput workstream (in progress)
+
+Measured baseline: **~2.4 movies/minute** per live scan. Unacceptable for the stated
+"millions of titles" requirement.
+
+**Measured after the parallel pipeline: 10.86 movies/min — a 4.5× speedup**
+(bounded 240 s run in an isolated workspace on `/mnt/DATA7TB`, 44 movies / 44
+versions catalogued, exit 124 = the deliberate cap). This was measured with the
+parallel scanner alone, before the frame-sampling optimisation lands.
+
+Two independent causes being addressed in parallel:
+
+1. **Sequential per-file processing.** `Scan()` parallelised across endpoints only;
+   inside an endpoint every file was processed one at a time. Replaced with a
+   bounded producer/consumer pipeline: parallel directory listings bounded by
+   `max_concurrent_listings`, and a worker pool for file processing sized by
+   `scanner.worker_count` (default 8, overridable, capped at `runtime.NumCPU()`).
+   Safety invariants: `s.dbMu` still serialises write transactions, `s.llmMu`
+   still serialises LLM calls, each file enters the queue exactly once, a
+   consumer error never aborts the pool, and every goroutine is joined before
+   `Scan` returns. Verified with `go test -race ./internal/scanner/` (clean) and
+   7 new pool tests covering exactly-once processing, bounded concurrency,
+   error isolation, producer errors, and prompt cancellation with no goroutine
+   leak.
+
+2. **Likely dominant per-file cost: frame extraction seek depth.**
+   `ffmpeg -vf fps=1/30 -frames:v 10` samples the *whole* runtime, so on an 8 GB
+   MKV it seeks progressively deeper through the file over SMB range reads. Being
+   measured and, if confirmed, replaced with sampling confined to the opening
+   portion of the film.
+
+## CI moved to the development host (operator directive)
+
+Hosted pipelines are forbidden: **`.github/` has been deleted** and no
+`.gitlab-ci.yml` exists. CI now runs locally via `scripts/ci-local.sh` + `make ci`
+(build, vet, gofmt, shellcheck, tests, optional `--race` and `--phase1`).
+`--phase1` needs a live SMB share, is off by default, and must never be reported
+as a pass when skipped.
+
+## Lint scope decision (vendored submodule)
+
+`lsp` occasionally reports 4 markdown findings in
+`submodules/constitution/docs/Issues.md`. That file is:
+
+- inside a **pinned third-party git submodule** (`.gitmodules`, HEAD `2c0b3ad1`),
+- **machine-generated** by that project's own tooling
+  (`scripts/validation/…`), and
+- verified pristine: `git -C submodules/constitution status --short` is empty and
+  `git diff --stat` inside it is empty.
+
+Editing it would dirty the parent repo's submodule pointer and be overwritten on
+the next upstream sync, so the resolution is to exclude vendored content from our
+lint surface rather than rewrite another project's generated documentation. That
+is configured in `.pi-lens.json` (`ignore: ["submodules/**", …]`). A fresh
+workspace scan then reports 42 project files and **0 error diagnostics**; the
+residual finding is a stale record from a scan that ran before that config
+existed.
+
 ## Decisions made autonomously
 
 - Scan depth: analyse **every** video (operator decision). The previous 500 MB

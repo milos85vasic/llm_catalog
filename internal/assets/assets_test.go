@@ -1,8 +1,10 @@
 package assets
 
 import (
+	"bytes"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -587,5 +589,238 @@ func TestPollutionGuardDetectsClaimedAssetWrites(t *testing.T) {
 	}
 	if got := pollutionViolations(before, before, map[int]struct{}{42: {}, 21: {}}); len(got) != 0 {
 		t.Errorf("unchanged snapshots produced violations: %v", got)
+	}
+}
+
+// samplePlan must keep the frame count exact while clamping the runtime window,
+// which is what bounds bytes read per movie.
+func TestSamplePlan(t *testing.T) {
+	tests := []struct {
+		name       string
+		interval   int
+		wantFrames int
+		wantWindow int
+		wantRate   string
+	}{
+		// Production default: 10 frames x 30s spacing would be 300s of runtime,
+		// clamped to the 120s ceiling.
+		{"production default", 30, 10, 120, "10/120"},
+		// Small interval stays under the ceiling: spacing is honoured as-is.
+		{"one second spacing", 1, 10, 10, "10/10"},
+		{"five second spacing", 5, 10, 50, "10/50"},
+		// Any interval at or above 12s hits the ceiling.
+		{"twelve second spacing", 12, 10, 120, "10/120"},
+		{"huge interval clamps", 600, 10, 120, "10/120"},
+		// Degenerate config must not produce a zero-length window (fps=10/0 is
+		// an invalid expression) or a negative duration.
+		{"zero interval", 0, 10, 10, "10/10"},
+		{"negative interval", -5, 10, 10, "10/10"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			frames, window, rate := samplePlan(tc.interval)
+			if frames != tc.wantFrames {
+				t.Errorf("frames = %d, want %d", frames, tc.wantFrames)
+			}
+			if window != tc.wantWindow {
+				t.Errorf("window = %d, want %d", window, tc.wantWindow)
+			}
+			if rate != tc.wantRate {
+				t.Errorf("rate = %q, want %q", rate, tc.wantRate)
+			}
+		})
+	}
+}
+
+// The sampler must bound runtime (-t), bound the input probe, and skip audio and
+// subtitle decoding. Without -t, ffmpeg reads as far into the film as the frame
+// count requires, which is the cost this strategy exists to remove.
+func TestFrameSamplerArgsBoundedWindow(t *testing.T) {
+	args := frameSamplerArgs("/video.mkv", "/out/frame_%03d.jpg", 10, 120, "10/120")
+	joined := strings.Join(args, " ")
+
+	for _, want := range []string{
+		"-probesize " + strconv.Itoa(frameProbeSizeBytes),
+		"-analyzeduration " + strconv.Itoa(frameAnalyzeDurationUS),
+		"-i /video.mkv",
+		"-t 120",
+		"-an",
+		"-sn",
+		"-vf fps=10/120",
+		"-frames:v 10",
+		"/out/frame_%03d.jpg",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("args missing %q; got %v", want, args)
+		}
+	}
+
+	// -probesize/-analyzeduration are input options: ffmpeg silently ignores them
+	// after -i, so their position is part of the contract, not cosmetic.
+	iAt := indexOf(args, "-i")
+	if probesizeAt := indexOf(args, "-probesize"); probesizeAt < 0 || probesizeAt > iAt {
+		t.Errorf("-probesize at %d must precede -i at %d; got %v", probesizeAt, iAt, args)
+	}
+	if analyzeAt := indexOf(args, "-analyzeduration"); analyzeAt < 0 || analyzeAt > iAt {
+		t.Errorf("-analyzeduration at %d must precede -i at %d; got %v", analyzeAt, iAt, args)
+	}
+	// -t is an output option and must follow -i.
+	if tAt := indexOf(args, "-t"); tAt < iAt {
+		t.Errorf("-t at %d must follow -i at %d; got %v", tAt, iAt, args)
+	}
+}
+
+func indexOf(args []string, want string) int {
+	for i, a := range args {
+		if a == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// countingRangeServer exposes a local file the way analyzer.ServeMedia exposes
+// an SMB file: loopback HTTP with Range support. It counts the bytes actually
+// delivered, which is the quantity the remote share has to provide.
+type countingRangeWriter struct {
+	http.ResponseWriter
+	n *int64
+}
+
+func (c countingRangeWriter) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	atomic.AddInt64(c.n, int64(n))
+	return n, err
+}
+
+func countingRangeServer(t *testing.T, file string) (url string, served *int64) {
+	t.Helper()
+	var total int64
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatalf("stat %s: %v", file, err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, openErr := os.Open(file)
+		if openErr != nil {
+			http.Error(w, openErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer f.Close()
+		http.ServeContent(countingRangeWriter{ResponseWriter: w, n: &total}, r, info.Name(), info.ModTime(), f)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/media", &total
+}
+
+// makeLongVideo renders a minutes-long clip so the sampler's window is a small
+// fraction of the file: that is what makes "did it read the whole film?"
+// observable.
+func makeLongVideo(t *testing.T, dir string, seconds int) string {
+	t.Helper()
+	ff := requireFFmpeg(t)
+	// Matroska, like the MKV library this sampler runs against; a non-faststart
+	// MP4 puts its index at the end and makes ffmpeg read far more than the
+	// window, which would test the container rather than the strategy.
+	out := filepath.Join(dir, "long.mkv")
+	cmd := exec.Command(ff, "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", fmt.Sprintf("testsrc=size=320x240:rate=15:duration=%d", seconds),
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-b:v", "400k", out)
+	if combined, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("render long video: %v\n%s", err, combined)
+	}
+	return out
+}
+
+// The sampler must read materially less than the full-span strategy it replaced.
+//
+// The old command (fps=1/30 with -frames:v 10) decodes one contiguous run from
+// the start of the file out to 300s of runtime. The new command stops at the
+// 120s opening window. Both are measured against the same Range-backed server on
+// the same file, so the comparison is independent of disk speed and of the fixed
+// probe overhead a small fixture would otherwise exaggerate.
+func TestGenerateFramesReadsLessThanFullSpanSampling(t *testing.T) {
+	useIDs(t, 91)
+	ff := requireFFmpeg(t)
+	m := newTestManager(t)
+	m.cfg.FrameSampleIntervalSec = 30
+	if err := m.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+
+	video := makeLongVideo(t, t.TempDir(), 480)
+	url, served := countingRangeServer(t, video)
+
+	frames, err := m.GenerateFrames(91, url)
+	if err != nil {
+		t.Fatalf("GenerateFrames: %v", err)
+	}
+	windowedBytes := atomic.LoadInt64(served)
+
+	if want := frameSampleMaxFrames; len(frames) != want {
+		t.Fatalf("frame count = %d, want %d (frames: %v)", len(frames), want, frames)
+	}
+
+	// Every frame must be a real JPEG of the source's dimensions.
+	for _, p := range frames {
+		data, readErr := os.ReadFile(p)
+		if readErr != nil {
+			t.Fatalf("read frame %s: %v", p, readErr)
+		}
+		if !isJPEG(t, data) {
+			t.Errorf("frame %s is not a JPEG", p)
+		}
+		cfg, decErr := jpeg.DecodeConfig(bytes.NewReader(data))
+		if decErr != nil {
+			t.Fatalf("decode frame %s: %v", p, decErr)
+		}
+		if cfg.Width != 320 || cfg.Height != 240 {
+			t.Errorf("frame %s is %dx%d, want 320x240", p, cfg.Width, cfg.Height)
+		}
+	}
+
+	// The strategy that was replaced, measured on the same fixture.
+	atomic.StoreInt64(served, 0)
+	oldDir := t.TempDir()
+	oldCmd := exec.Command(ff, "-y", "-loglevel", "error",
+		"-i", url,
+		"-vf", "fps=1/30",
+		"-frames:v", "10",
+		filepath.Join(oldDir, "frame_%03d.jpg"))
+	if out, oldErr := oldCmd.CombinedOutput(); oldErr != nil {
+		t.Fatalf("full-span reference run failed: %v\n%s", oldErr, out)
+	}
+	fullSpanBytes := atomic.LoadInt64(served)
+
+	if windowedBytes <= 0 || fullSpanBytes <= 0 {
+		t.Fatalf("byte accounting failed: windowed=%d full-span=%d", windowedBytes, fullSpanBytes)
+	}
+	ratio := float64(windowedBytes) / float64(fullSpanBytes)
+	t.Logf("opening-window sampler read %d bytes; full-span sampling read %d bytes (%.0f%%)",
+		windowedBytes, fullSpanBytes, 100*ratio)
+	if ratio >= 0.75 {
+		t.Fatalf("opening-window sampler read %.0f%% of what full-span sampling read; the bounded window must be a clear reduction",
+			100*ratio)
+	}
+}
+
+// A local path must keep working: GenerateFrames is called with a path by tests
+// and tooling, and with an http:// URL by the scanner.
+func TestGenerateFramesLocalPathStillWorks(t *testing.T) {
+	useIDs(t, 92)
+	requireFFmpeg(t)
+	m := newTestManager(t)
+	m.cfg.FrameSampleIntervalSec = 30
+	if err := m.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	video := makeLongVideo(t, t.TempDir(), 480)
+
+	frames, err := m.GenerateFrames(92, video)
+	if err != nil {
+		t.Fatalf("GenerateFrames(local path): %v", err)
+	}
+	if want := frameSampleMaxFrames; len(frames) != want {
+		t.Fatalf("frame count = %d, want %d", len(frames), want)
 	}
 }

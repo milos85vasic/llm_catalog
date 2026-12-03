@@ -195,6 +195,56 @@ sqlite3 "$DB" "SELECT stream_type, COUNT(*) FROM video_streams GROUP BY stream_t
 sqlite3 "$DB" "SELECT language, codec_name, COUNT(*) FROM video_streams WHERE stream_type='audio' GROUP BY 1,2 ORDER BY 3 DESC;"
 ```
 
+## Verification and Local CI
+
+**CI runs only on this host.** Hosted runners are excluded by operator policy, so
+this repository has no `.github/workflows/` and no `.gitlab-ci.yml`. A hosted
+workflow (`ci.yml`) did briefly exist and was **removed deliberately by operator
+decision** — do not re-add it. The local runner in `scripts/ci-local.sh` replaces
+it and is the only supported way to validate a change.
+
+Run the full gate before you push or hand off:
+
+```bash
+make ci                 # gofmt, build, vet, test, shellcheck
+make ci-race            # same gate, tests under the race detector
+./scripts/ci-local.sh   # equivalent to `make ci`
+```
+
+Individual stages while iterating:
+
+```bash
+make fmt      # gofmt -l over tracked .go files (fails if anything is unformatted)
+make build    # go build ./...
+make test     # go test ./... -count=1
+make lint     # gofmt check + shellcheck on test_phase1.sh and catalog-scan
+make fmt-fix  # rewrite tracked .go files with gofmt
+```
+
+The runner prints one section per stage and ends with a summary showing each
+stage's result and elapsed time, exiting non-zero if any stage failed. Flags:
+`--race` (test under the race detector), `--verbose` (echo commands and print the
+Go environment), `--help`.
+
+`--phase1` is **off by default**: `./test_phase1.sh` drives a real scan against a
+live SMB share with real credentials and deletes/restores the catalogue database.
+When it does not run, the summary reports it as **SKIP** with the reason — never as
+PASS. Run it deliberately with `make ci-phase1` when you have a reachable share.
+
+If `shellcheck` is not installed, that stage reports **SKIP** and the rest of the
+gate still runs.
+
+The runner never reads or prints `config.yaml` or `llm.yaml`; both are git-ignored
+and hold real credentials.
+
+**Disk safety:** this host's root filesystem has been at 100% capacity, and a full
+root breaks the whole machine. Before any Go command the runner exports
+`GOCACHE=/mnt/DATA7TB/llm_catalog/gocache` plus `TMPDIR` and `GOTMPDIR` on the same
+data volume, creating them if missing, and refuses to run if those paths would
+resolve onto the root filesystem. Every `make` target delegates to the script, so
+no entry point can run Go with the default root-filesystem cache. See
+[docs/operations.md](docs/operations.md#local-ci).
+
 ## CLI Reference
 
 `cmd/catalog` is the CLI. `./catalog-scan` is a hand-written bash wrapper around it: on first run it builds `./catalog` at the repository root, then forwards the command plus any extra arguments verbatim. All commands read `config.yaml` from the working directory, so run them from the repo root.
@@ -291,7 +341,7 @@ All covers downloaded at TMDB `original` size (typically 2000x3000+ pixels) suit
 | [docs/configuration.md](docs/configuration.md) | Full configuration reference |
 | [docs/architecture.md](docs/architecture.md) | System architecture, concurrency, DB schema |
 | [docs/api-integration.md](docs/api-integration.md) | All API providers, endpoints, rate limits |
-| [docs/operations.md](docs/operations.md) | Operational procedures, scanning, recovery |
+| [docs/operations.md](docs/operations.md) | Operational procedures, scanning, recovery, local CI |
 | [docs/superpowers/specs/2026-01-XX-movie-catalog-design.md](docs/superpowers/specs/2026-01-XX-movie-catalog-design.md) | Original design spec |
 | [docs/superpowers/specs/2026-12-03-comprehensive-movie-catalog-fix-design.md](docs/superpowers/specs/2026-12-03-comprehensive-movie-catalog-fix-design.md) | Comprehensive fix design |
 | [docs/superpowers/plans/2026-12-03-comprehensive-movie-catalog-fix.md](docs/superpowers/plans/2026-12-03-comprehensive-movie-catalog-fix.md) | Implementation plan |
