@@ -384,6 +384,33 @@ and the LLM retry request reuse).
 | 16 | v1 handlers miss `rows.Err()` after iteration | Open |
 | 17 | `gin.H{"error": err.Error()}` leaks SQL text | Open |
 
+## Final rebuild — dataset produced entirely by the fixed code
+
+A fresh `reset-db` + full scan of both endpoints (`scan complete processed=872
+skipped_disc_internal=4 skipped_unidentified=5`) produced:
+
+| Metric | Before fixes | After rebuild |
+|---|---|---|
+| Movies | 688 (incl. junk) | **675** |
+| Versions | 886 (13 duplicates) | **859** |
+| `year = 0` movies | 7 | **0** |
+| Numeric-only titles | 5 | **0** |
+| `BDMV`/`.m2ts` versions | 4 | **0** |
+| `analyzed_at` populated | 0 / 886 | **858 / 859** |
+| Duplicate `(movie_id, file_path)` | 13 | **0** |
+| Duplicate `(version_id, path)` assets | 0 | **0** |
+| Enrichment complete | 605 | **604 (89.5%)** |
+| Assets (all with sha256) | 10,565 | **10,581** |
+| Video streams | 2,426 | **2,391** |
+| trakt / watchmode contributing | no (404) | **269 movies each, 255 with streaming availability** |
+
+The single unanalysed version is a genuinely unreadable file
+(`ffprobe: Invalid data found when processing input`); `analyzed_at IS NULL` is the
+supported marker for that state, so no separate status was invented for it.
+
+The scan now reports its skip counters (`skipped_disc_internal`, `skipped_unidentified`),
+so disc chunks and unidentifiable files are observable instead of silently catalogued.
+
 ## Decisions made autonomously
 
 - Scan depth: analyse **every** video (operator decision). The previous 500 MB
