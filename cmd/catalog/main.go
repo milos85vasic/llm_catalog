@@ -49,6 +49,8 @@ func main() {
 		runPaths()
 	case "providers":
 		runProviders()
+	case "plugin":
+		runPlugin(os.Args[2:])
 	case "version":
 		fmt.Println("llm-catalog v0.1.0 (Phase 1)")
 	default:

@@ -40,6 +40,7 @@ uses the reserved ``.invalid`` TLD, so nobody can mistake these records for real
 films or fetch them.
 """
 
+import contextlib
 import json
 import os
 import signal
@@ -187,8 +188,8 @@ class LineReader:
                 self._buffer = self._buffer[index + 1:]
                 if len(line) + 1 > self._limit:
                     raise FrameViolation(
-                        "request line of at least %d bytes exceeds the %d byte cap"
-                        % (len(line) + 1, self._limit)
+                        f"request line of at least {len(line) + 1} bytes exceeds "
+                        f"the {self._limit} byte cap"
                     )
                 # Accommodate a peer that sends CRLF without loosening the frame.
                 if line.endswith(b"\r"):
@@ -200,13 +201,13 @@ class LineReader:
             # now rather than buffer more.
             if len(self._buffer) + 1 > self._limit:
                 raise FrameViolation(
-                    "request line exceeds the %d byte cap" % self._limit
+                    f"request line exceeds the {self._limit} byte cap"
                 )
 
             if self._at_eof:
                 raise FrameViolation(
-                    "connection closed after %d bytes without a terminating newline"
-                    % len(self._buffer)
+                    "connection closed after "
+                    f"{len(self._buffer)} bytes without a terminating newline"
                 )
 
             chunk = self._sock.recv(_READ_CHUNK)
@@ -233,7 +234,7 @@ def _encode(response):
     except (TypeError, ValueError) as exc:
         payload = json.dumps(
             error_response(
-                request_id, CODE_INTERNAL, "response cannot be encoded: %s" % exc
+                request_id, CODE_INTERNAL, f"response cannot be encoded: {exc}"
             ),
             separators=(",", ":"),
             ensure_ascii=True,
@@ -243,8 +244,8 @@ def _encode(response):
             error_response(
                 request_id,
                 CODE_INTERNAL,
-                "response of %d bytes exceeds the %d byte line cap"
-                % (len(payload) + 1, MAX_LINE_BYTES),
+                f"response of {len(payload) + 1} bytes exceeds "
+                f"the {MAX_LINE_BYTES} byte line cap",
             ),
             separators=(",", ":"),
             ensure_ascii=True,
@@ -274,7 +275,7 @@ def _as_object(value, path):
     if value is None:
         return {}
     if not isinstance(value, dict):
-        raise BadRequest("%s must be a JSON object" % path)
+        raise BadRequest(f"{path} must be a JSON object")
     return value
 
 
@@ -283,7 +284,7 @@ def _str_field(obj, key, path):
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise BadRequest("%s.%s must be a string" % (path, key))
+        raise BadRequest(f"{path}.{key} must be a string")
     return value
 
 
@@ -293,7 +294,7 @@ def _int_field(obj, key, path):
         return 0
     # bool is an int subclass in Python; a JSON true is not an id.
     if isinstance(value, bool) or not isinstance(value, int):
-        raise BadRequest("%s.%s must be an integer" % (path, key))
+        raise BadRequest(f"{path}.{key} must be an integer")
     return value
 
 
@@ -344,11 +345,11 @@ def _ref_identifies(ref):
 def _describe_ref(ref):
     """Render a ref for an error message, the way the Go host does."""
     if ref["tmdb_id"] != 0:
-        return "tmdb_id=%d" % ref["tmdb_id"]
+        return f"tmdb_id={ref['tmdb_id']}"
     if ref["imdb_id"] != "":
-        return "imdb_id=%s" % ref["imdb_id"]
+        return f"imdb_id={ref['imdb_id']}"
     if ref["title"] != "":
-        return "title=%r year=%d" % (ref["title"], ref["year"])
+        return f"title={ref['title']!r} year={ref['year']}"
     return "an empty ref"
 
 
@@ -472,7 +473,7 @@ def _dispatch(request_id, method, params):
             return error_response(
                 request_id,
                 CODE_UNSUPPORTED,
-                'provider "%s" does not declare capability "%s"' % (PROVIDER_ID, method),
+                f'provider "{PROVIDER_ID}" does not declare capability "{method}"',
             )
 
         if method == "search":
@@ -492,7 +493,7 @@ def _dispatch(request_id, method, params):
                 return error_response(
                     request_id,
                     CODE_NOT_FOUND,
-                    "%s has no record for %s" % (PROVIDER_ID, _describe_ref(ref)),
+                    f"{PROVIDER_ID} has no record for {_describe_ref(ref)}",
                 )
             return result_response(request_id, {"record": _record(film)})
 
@@ -501,14 +502,14 @@ def _dispatch(request_id, method, params):
         return error_response(
             request_id,
             CODE_INTERNAL,
-            'capability "%s" is declared but has no handler' % method,
+            f'capability "{method}" is declared but has no handler',
         )
 
     # Unknown methods are refused with a named code, never with an empty result:
     # a caller must not mistake "this provider does not know that method" for
     # "this provider found nothing".
     return error_response(
-        request_id, CODE_UNKNOWN_METHOD, "unknown method %r" % (method,)
+        request_id, CODE_UNKNOWN_METHOD, f"unknown method {method!r}"
     )
 
 
@@ -523,7 +524,7 @@ def handle_request(line):
         request = json.loads(line.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         return error_response(
-            0, CODE_INVALID_REQUEST, "request is not valid JSON: %s" % exc
+            0, CODE_INVALID_REQUEST, f"request is not valid JSON: {exc}"
         )
 
     if not isinstance(request, dict):
@@ -542,7 +543,7 @@ def handle_request(line):
         return error_response(
             request_id,
             CODE_INVALID_REQUEST,
-            "unsupported protocol %r, expected %r" % (protocol, PROTOCOL_VERSION),
+            f"unsupported protocol {protocol!r}, expected {PROTOCOL_VERSION!r}",
         )
 
     method = request.get("method")
@@ -559,7 +560,9 @@ def handle_request(line):
         # One bad call must not take the process, and therefore every other
         # in-flight request, down with it.
         return error_response(
-            request_id, CODE_INTERNAL, "provider failed: %s: %s" % (type(exc).__name__, exc)
+            request_id,
+            CODE_INTERNAL,
+            f"provider failed: {type(exc).__name__}: {exc}",
         )
 
 
@@ -608,16 +611,23 @@ class ProviderServer:
             return
         if not stat.S_ISSOCK(mode):
             raise RuntimeError(
-                "%s exists and is not a socket; refusing to remove it"
-                % self.socket_path
+                f"{self.socket_path} exists and is not a socket; refusing to remove it"
             )
-        os.unlink(self.socket_path)
+        # The socket may have been removed between the stat above and this call by
+        # whatever left it behind; that race is the outcome we wanted anyway.
+        try:
+            os.unlink(self.socket_path)
+        except FileNotFoundError:
+            return
 
     def serve_forever(self):
         """Accept connections until ``shutdown`` is called."""
+        listener = self._listener
+        if listener is None:
+            raise RuntimeError("serve_forever called before bind")
         while not self._stop.is_set():
             try:
-                conn, _ = self._listener.accept()
+                conn, _ = listener.accept()
             except OSError:
                 if self._stop.is_set():
                     return
@@ -634,18 +644,14 @@ class ProviderServer:
         self._stop.set()
         listener = self._listener
         if listener is not None:
-            try:
+            with contextlib.suppress(OSError):
                 listener.close()
-            except OSError:
-                pass
         with self._lock:
             connections = list(self._connections)
             threads = list(self._threads)
         for conn in connections:
-            try:
+            with contextlib.suppress(OSError):
                 conn.close()
-            except OSError:
-                pass
         for thread in threads:
             thread.join(timeout=5)
 
@@ -683,10 +689,8 @@ class ProviderServer:
                 if not self._send(conn, handle_request(line)):
                     return
         finally:
-            try:
+            with contextlib.suppress(OSError):
                 conn.close()
-            except OSError:
-                pass
             with self._lock:
                 self._connections.discard(conn)
 
@@ -723,9 +727,8 @@ class ProviderServer:
 def main(argv):
     if len(argv) != 2:
         sys.stderr.write(
-            "usage: %s <socket-path>\n"
+            f"usage: {os.path.basename(argv[0])} <socket-path>\n"
             "  Serves the llm-catalog provider protocol on a Unix socket.\n"
-            % os.path.basename(argv[0])
         )
         return 2
 
@@ -742,23 +745,21 @@ def main(argv):
         server.bind()
     except OSError as exc:
         sys.stderr.write(
-            "provider: cannot listen on %s: %s\n" % (socket_path, exc)
+            f"provider: cannot listen on {socket_path}: {exc}\n"
         )
         return 1
 
     # A supervisor may wait for this line, but it is not proof of readiness:
     # the only proof is answering a health request over the protocol.
-    sys.stdout.write("ready %s\n" % socket_path)
+    sys.stdout.write(f"ready {socket_path}\n")
     sys.stdout.flush()
 
     try:
         server.serve_forever()
     finally:
         server.shutdown()
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(socket_path)
-        except OSError:
-            pass
     return 0
 
 

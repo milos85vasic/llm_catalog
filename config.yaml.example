@@ -247,3 +247,36 @@ logging:
   output: ""
   rotate_max_size_mb: 100
   rotate_max_backups: 5
+
+# ---------------------------------------------------------------------------
+# External providers (optional — absent means no community providers, which is
+# exactly the behaviour every deployment had before this section existed)
+# ---------------------------------------------------------------------------
+# Each entry is an out-of-process provider speaking the llm-catalog.provider.v1
+# protocol on a Unix socket. It is registered with source "external" and then
+# participates in capability selection, priority ordering, enable/disable and
+# health reporting exactly like a built-in.
+#
+#   id        required  the registry key: what /api/v1/providers lists, what
+#                       `catalog providers` addresses, and what persisted
+#                       enable/priority overrides are stored against. It must
+#                       equal the id the provider's own manifest declares.
+#   socket    required  the Unix socket path the provider listens on.
+#   priority  optional  lower runs first. Defaults to 70, i.e. after every
+#                       built-in (10..60) and before the LLM fallback (100).
+#   enabled   optional  defaults to true. Only the STARTING state: a later
+#                       PATCH /api/v1/providers/{id} is persisted and applied
+#                       over it, so a provider switched off through the API
+#                       stays off across a restart.
+#
+# A provider that cannot be reached, or whose manifest is invalid, does NOT stop
+# the service: it is listed as unusable with the socket and the failure in its
+# health reason, and the built-in providers are unaffected. A duplicate id —
+# including one that collides with a built-in — does stop startup, loudly, and
+# names both sides.
+#
+# external_providers:
+#   - id: community-provider
+#     socket: /run/llm-catalog/community.sock
+#     priority: 70
+#     enabled: true

@@ -18,8 +18,9 @@
 #               is reported as SKIP, never as PASS.
 #   --only NAME Run only the named stage(s) instead of all of them. Accepts a
 #               comma-separated list or repeated --only. Valid names: fmt, build,
-#               vet, test, shellcheck, phase1. Used by the Makefile so every
-#               entry point shares this file's cache/temp redirection.
+#               vet, test, python-provider, shellcheck, phase1. Used by the
+#               Makefile so every entry point shares this file's cache/temp
+#               redirection.
 #   --verbose   Echo each command before running it and print the Go environment
 #               the stages will use.
 #   --help      Print this usage text and exit 0.
@@ -68,7 +69,7 @@ VERBOSE=0
 ONLY_STAGES=()
 
 # Every stage this script knows about, in the order they run by default.
-readonly ALL_STAGES="fmt build vet test shellcheck phase1"
+readonly ALL_STAGES="fmt build vet test python-provider shellcheck phase1"
 
 usage() {
 	# Print the header comment block up to the first horizontal rule, stripping
@@ -295,6 +296,45 @@ stage_test() {
 	stage_end "$rc"
 }
 
+stage_python_provider() {
+	local rc=$ST_PASS
+	local -a go_args=(test)
+	stage_begin "python reference provider conformance"
+
+	# Not a SKIP: this stage is the only evidence that the provider protocol is
+	# language independent, and a skipped stage proves nothing. A host without an
+	# interpreter fails the run so the missing proof is visible.
+	if ! command -v python3 >/dev/null 2>&1; then
+		printf 'python3 is not on PATH, so the Python reference provider could NOT be verified.\n'
+		printf 'This fails instead of skipping: the non-Go provider is the only evidence that the\n'
+		printf 'socket protocol is language independent. Install python3 (stdlib only suffices).\n'
+		stage_end 1
+		return 0
+	fi
+
+	trace_cmd "python3 --version"
+	python3 --version || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		stage_end "$rc"
+		return 0
+	fi
+
+	# The test starts provider.py as a real subprocess on a real Unix socket,
+	# waits for it by polling the health method, and runs pkg/plugin's conformance
+	# suite against it. -v so every conformance check is named in the log.
+	if [ "$RUN_RACE" -eq 1 ]; then
+		go_args+=(-race)
+	fi
+	go_args+=(./examples/providers/python/ -count=1 -v)
+
+	trace_cmd "go ${go_args[*]}"
+	go "${go_args[@]}" || rc=$?
+	if [ "$rc" -eq 0 ]; then
+		printf 'the Python provider passes the same conformance suite as the Go reference host\n'
+	fi
+	stage_end "$rc"
+}
+
 stage_shellcheck() {
 	local rc=$ST_PASS
 	local -a targets=()
@@ -360,6 +400,7 @@ run_stage_by_name() {
 		build) stage_build ;;
 		vet) stage_vet ;;
 		test) stage_test ;;
+		python-provider) stage_python_provider ;;
 		shellcheck) stage_shellcheck ;;
 		phase1) stage_phase1 ;;
 		*) die_usage "unknown stage: $1" ;;

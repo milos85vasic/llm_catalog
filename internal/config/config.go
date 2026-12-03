@@ -237,7 +237,9 @@ type ExternalProvider struct {
 	// happened to own it.
 	Socket string `yaml:"socket"`
 	// Priority orders this provider among the others sharing a capability; lower runs first.
-	// Zero means "not set" and resolves to DefaultExternalPriority.
+	// Zero means "not set" and resolves to DefaultExternalPriority — use a positive value, 1 for
+	// the front of the queue. The rule is applied by validation and again at load time, so a
+	// provider can never end up at priority 0 by way of a Config that skipped validation.
 	Priority int `yaml:"priority"`
 	// Enabled is the startup state. Absent means enabled: naming a provider in this list is
 	// the statement that it should be used. The flag is a pointer so an absent key stays

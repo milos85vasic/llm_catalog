@@ -198,9 +198,8 @@ func (c *Client) Health(ctx context.Context) provider.Health {
 // plugin said something this service does not understand.
 func healthFromDTO(res HealthResult) provider.Health {
 	h := provider.Health{State: provider.HealthState(res.State), Reason: res.Reason}
-	switch h.State {
-	case provider.HealthHealthy, provider.HealthDegraded, provider.HealthCoolingDown,
-		provider.HealthAuthFailed, provider.HealthDisabled, provider.HealthUnknown:
+	switch {
+	case h.State.Valid():
 	default:
 		return provider.Health{
 			State:  provider.HealthUnknown,

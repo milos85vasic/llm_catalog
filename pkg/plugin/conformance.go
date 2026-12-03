@@ -286,9 +286,8 @@ func (s Suite) checkHealth(t *testing.T) {
 	defer cancel()
 
 	h := c.Health(ctx)
-	switch h.State {
-	case provider.HealthHealthy, provider.HealthDegraded, provider.HealthCoolingDown,
-		provider.HealthAuthFailed, provider.HealthDisabled, provider.HealthUnknown:
+	switch {
+	case h.State.Valid():
 	default:
 		t.Fatalf("conformance: health state %q is not one this service understands", h.State)
 	}

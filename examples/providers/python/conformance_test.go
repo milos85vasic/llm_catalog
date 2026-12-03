@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -248,6 +249,10 @@ func (p *runningProvider) exitedWith() (error, bool) {
 // a fixed sleep is either too short on a loaded machine or wasted time everywhere else. Each
 // attempt is bounded by probeTimeout so a wedged provider cannot eat the whole budget, and a
 // provider that exits is reported immediately instead of after the deadline.
+//
+// The two steps are kept apart so a permanent defect is not retried as if the interpreter were
+// merely slow: a socket that refuses a connection is "not listening yet", while a socket that
+// accepts one and then cannot describe itself is a defect and fails at once.
 func waitForHealth(t *testing.T, socketPath string, proc *runningProvider) {
 	t.Helper()
 
@@ -264,44 +269,59 @@ func waitForHealth(t *testing.T, socketPath string, proc *runningProvider) {
 				state, socketPath, proc.out.String())
 		}
 
-		client, err := plugin.NewClient(socketPath, plugin.WithTimeout(probeTimeout))
-		if err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-			health := client.Health(ctx)
-			cancel()
-			if health.State == provider.HealthHealthy {
+		conn, dialErr := net.DialTimeout("unix", socketPath, probeTimeout)
+		if dialErr != nil {
+			lastErr = dialErr
+		} else {
+			_ = conn.Close()
+			lastErr = probeHealth(t, socketPath, proc)
+			if lastErr == nil {
 				return
 			}
-			lastErr = fmt.Errorf("health reported %q (reason %q)", health.State, health.Reason)
-		} else {
-			lastErr = err
 		}
 
 		if time.Now().After(deadline) {
-			t.Fatalf("the python provider did not answer a health check on %q within %s: %v\noutput:\n%s",
+			t.Fatalf("the python provider did not answer a healthy check on %q within %s: %v\noutput:\n%s",
 				socketPath, readinessBudget, lastErr, proc.out.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// TestPythonProviderFailsWithoutItsInterpreter guards the rule that this suite must not
-// silently pass: it proves that a missing provider source is reported, not ignored.
-//
-// It is a self-check of the harness rather than of the provider, which is why it does not
-// start anything.
-func TestPythonProviderFailsWithoutItsInterpreter(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		// Unreachable in a passing run: pythonInterpreter has already failed the other test
-		// with the actionable message, and reaching here means the interpreter vanished
-		// mid-run.
-		t.Fatalf("python3 disappeared during the test run: %v", err)
+// probeHealth performs one readiness probe against a socket known to accept connections and
+// returns nil when the provider reports itself healthy.
+func probeHealth(t *testing.T, socketPath string, proc *runningProvider) error {
+	t.Helper()
+
+	client, err := plugin.NewClient(socketPath, plugin.WithTimeout(probeTimeout))
+	if err != nil {
+		// A spent probe budget is a slow start; anything else (an invalid manifest, a foreign
+		// protocol version, a malformed response) will not cure itself, so it is reported now
+		// with the provider's own reason instead of after the whole readiness budget.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the python provider accepted a connection on %q but could not describe itself, "+
+				"which is a defect rather than a slow start: %v\noutput:\n%s", socketPath, err, proc.out.String())
+		}
+		return err
 	}
 
-	if _, err := os.Stat(providerSource); err != nil {
-		t.Fatalf("%s must exist next to this test: %v", providerSource, err)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	if health := client.Health(ctx); health.State == provider.HealthHealthy {
+		return nil
+	} else {
+		return fmt.Errorf("health reported %q (reason %q)", health.State, health.Reason)
 	}
-	if err := (plugin.Fixtures{}).Validate(); err == nil && !errors.Is(err, nil) {
-		t.Fatal("unreachable")
+}
+
+// TestPythonProviderSourceIsPresent guards the two preconditions the conformance run depends
+// on, so a broken checkout names the missing piece instead of failing as a protocol error.
+func TestPythonProviderSourceIsPresent(t *testing.T) {
+	python := pythonInterpreter(t)
+	if info, err := os.Stat(python); err != nil {
+		t.Fatalf("the interpreter %q on PATH is not usable: %v", python, err)
+	} else if !info.Mode().IsRegular() {
+		t.Fatalf("the interpreter %q is not a regular file (mode %v)", python, info.Mode())
 	}
+	providerPath(t)
 }

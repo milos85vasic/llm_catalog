@@ -86,7 +86,35 @@ const (
 	HealthAuthFailed HealthState = "auth_failed"
 	// HealthDisabled means an operator turned it off.
 	HealthDisabled HealthState = "disabled"
+	// HealthUnavailable means the provider is registered but cannot be used: it never
+	// answered, or answered with something invalid. It is deliberately distinct from
+	// HealthDisabled, which records an operator's decision. Collapsing the two makes
+	// "enabled: true, state: disabled" — an entry that reads as though someone switched it
+	// off when in fact nothing has ever reached it.
+	HealthUnavailable HealthState = "unavailable"
 )
+
+// AllHealthStates lists every health state, in a stable order.
+func AllHealthStates() []HealthState {
+	return []HealthState{
+		HealthUnknown, HealthHealthy, HealthDegraded,
+		HealthCoolingDown, HealthAuthFailed, HealthDisabled, HealthUnavailable,
+	}
+}
+
+// Valid reports whether s is a state this service understands.
+//
+// It exists so the vocabulary has one definition. The plugin client, the conformance suite and
+// the CLI each used to repeat the list inline; three copies of a moving list drift, and the
+// symptom of drift is a provider being rejected for a state the service itself invented.
+func (s HealthState) Valid() bool {
+	switch s {
+	case HealthUnknown, HealthHealthy, HealthDegraded,
+		HealthCoolingDown, HealthAuthFailed, HealthDisabled, HealthUnavailable:
+		return true
+	}
+	return false
+}
 
 // Health is a provider's current condition plus, when it is not usable, a reason a
 // human can act on. A bare state with no reason is a defect: an operator must never

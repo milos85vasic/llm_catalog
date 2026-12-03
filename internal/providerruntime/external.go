@@ -110,6 +110,13 @@ func RegisterExternal(ctx context.Context, dst *provider.Registry, cfg *config.C
 // registerOne loads one configured provider and registers it, converting a load failure into
 // an unusable registration. Only a duplicate id is returned as an error.
 func (l externalLoader) registerOne(ctx context.Context, dst *provider.Registry, index int, entry config.ExternalProvider) error {
+	// Cancellation is not this provider's fault, so it is reported rather than converted into
+	// an unusable entry: RegisterExternal documents the same contract for the pass as a whole.
+	// Checking before the dial also means a shutdown does not wait on a socket that may hang.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	loaded, loadErr := l.load(index, entry)
 
 	var p provider.Provider
@@ -126,7 +133,7 @@ func (l externalLoader) registerOne(ctx context.Context, dst *provider.Registry,
 
 	if err := dst.Register(p,
 		provider.WithSource(provider.SourceExternal),
-		provider.WithPriority(entry.Priority),
+		provider.WithPriority(effectivePriority(entry)),
 		provider.WithEnabled(entry.EnabledOrDefault()),
 	); err != nil {
 		// Not swallowed and not retried: the registry's error already names both sides, and
@@ -137,6 +144,22 @@ func (l externalLoader) registerOne(ctx context.Context, dst *provider.Registry,
 			entry.ID, index, entry.Socket, err)
 	}
 	return nil
+}
+
+// effectivePriority resolves the documented "zero means unset" rule at load time.
+//
+// The configuration layer already substitutes DefaultExternalPriority for an omitted priority,
+// but this loader must not assume its caller came through it: a Config built in code (a test, an
+// embedded deployment, a future caller) would otherwise register the provider at priority 0 and
+// silently pre-empt every built-in — the exact outcome the default exists to prevent. Applying
+// the rule here as well means the ordering guarantee holds for the value this function is
+// actually handed, not for the value the config layer was supposed to have produced. The cost is
+// that a priority of 0 cannot be expressed; use 1 for the front of the queue.
+func effectivePriority(entry config.ExternalProvider) int {
+	if entry.Priority == 0 {
+		return config.DefaultExternalPriority
+	}
+	return entry.Priority
 }
 
 // load dials one provider, fetches its manifest over the real protocol, and validates that the
@@ -212,7 +235,9 @@ type unusableProvider struct {
 
 // Identity reports the configured id. Name falls back to that id because the manifest — the
 // only other source of a display name — never arrived; showing the operator's own key is
-// truthful, while inventing a prettier name would not be.
+// truthful, while inventing a prettier name would not be. Kind is left empty for the same
+// reason: which of metadata, availability, artwork or llm this provider is was in the manifest,
+// and guessing it would put a wrong label on an entry an operator is trying to diagnose.
 func (p unusableProvider) Identity() provider.Identity {
 	return provider.Identity{ID: p.id, Name: p.id}
 }
@@ -223,10 +248,10 @@ func (p unusableProvider) Capabilities() []provider.Capability { return []provid
 
 // Health reports the load failure, every time it is asked.
 //
-// The state is provider.HealthDisabled because that is the contract's only state meaning "do
-// not call this, and retrying will not help" — the contract has no "unreachable" state. The
-// truth is carried by Reason, which callers display verbatim and never invent, and which names
-// both the socket and what failed.
+// The state is HealthUnavailable, which exists for exactly this case. It is not
+// HealthDisabled: the operator may well have switched this provider on, and reporting
+// "disabled" would hide that the fault is ours to fix rather than theirs to toggle. The
+// specifics live in Reason, which callers display verbatim and never invent.
 func (p unusableProvider) Health(context.Context) provider.Health {
-	return provider.Health{State: provider.HealthDisabled, Reason: p.reason}
+	return provider.Health{State: provider.HealthUnavailable, Reason: p.reason}
 }
