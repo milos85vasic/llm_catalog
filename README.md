@@ -1,6 +1,6 @@
 # LLM Movie Catalog Utility
 
-A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans SMB movie libraries, analyses every video with ffprobe over a loopback HTTP server, detects movies, enriches metadata via TMDB/OMDB/Fanart.tv/Watchmode/Trakt/Simkl, generates locally rendered covers and thumbnails, and persists to SQLite. LLM (DeepSeek first) is used only for ambiguous content via a strictly sequential, quality-ordered provider chain.
+A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans SMB movie libraries, analyses every video with ffprobe over a loopback HTTP server, detects movies, enriches metadata via TMDB and OMDB, generates locally rendered covers and thumbnails, and persists to SQLite. Fanart.tv, Watchmode, Trakt and Simkl are integrated as additive merges but are **not** contributing data today — their request contracts are under repair (see [Known gaps](#known-gaps)). LLM (DeepSeek first) is used only for ambiguous content via a strictly sequential, quality-ordered provider chain.
 
 ## Architecture
 
@@ -66,16 +66,16 @@ llm_catalog/
 | Provider chain sorted by quality | `EnabledProviders()` sorts `quality_score` descending; disabled providers skipped |
 | Every video analysed, no size cap | `analyzer.AnalyzeVideo` runs ffprobe over a loopback HTTP server with Range support (seeks header bytes only, never a full download) |
 | Per-stream rows | `video_streams`: one row per video/audio/subtitle stream per version |
-| Provider health + audit | `provider_state` (cooldown, backoff, auth_failed, token totals) and `provider_events` (audit log) |
+| Provider health + audit | `provider_state` (states, cooldown, backoff, cumulative counters) and `provider_events` (audit log) |
 | TMDB primary, OMDB fallback | `internal/metadata` `Enricher.Enrich` stages 1–3 |
-| Additional providers: Fanart.tv, Watchmode, Trakt, Simkl | Merged onto a successful TMDB result: artwork, streaming availability, ratings |
+| Additive providers: Fanart.tv, Watchmode, Trakt, Simkl | Merged onto an accepted TMDB result: artwork, streaming availability, ratings. Integrated, but their request contracts are under repair and they return 404/412 today |
 | Assets under `assets/`, **never** git-versioned | `.gitignore` covers `assets/*` (keeps `assets/.gitkeep`); `internal/assets` regenerates them |
 | Configs git-ignored + `.example` templates | `.gitignore` ignores `config.yaml`, `llm.yaml` |
 | Concurrency | Bounded worker pool for file processing (`scanner.worker_count`, default 8) plus a listing semaphore (`endpoint.max_concurrent_listings`, default 8). `root_division_depth` only adds extra producer roots to that same pipeline |
 | Transaction atomicity | Three short transactions per file: movie upsert; version insert; then streams + assets + subtitles + `scan_state` together |
 | Cover = original size (4k/8k) | `cover_size: "original"` in config |
 | Processing status tracking | `processing_status` column on `movie_versions`: created `pending`, flipped to `complete` in the same transaction that writes its streams/assets/subtitles, so a half-built version is retried rather than trusted |
-| Enrichment status tracking | `enrichment_status` column on `movies` |
+| Enrichment status tracking | `enrichment_status` column on `movies`: `acceptMovie` decides acceptance, `validateMovie` only decides `complete` vs `partial` |
 | Individual movie re-processing | `POST /api/v1/movies/{id}/reprocess` REST endpoint |
 | Full REST API | Gin Gonic over cleartext HTTP/2 (h2c), 12 routes |
 | Frame extraction | ffmpeg reads the film through the same loopback Range server — no download, no size guard. It samples a bounded opening window (10 frames inside the first ≤120 s of runtime) |
@@ -100,7 +100,7 @@ Enrichment state observed at that time:
 - **TMDB**: primary provider, working
 - **OMDB**: working, two keys configured
 - **Fanart.tv**, **Watchmode**: not exercised (no API key at the time)
-- **Trakt.tv**, **Simkl**: configured and wired into the chain
+- **Trakt.tv**, **Simkl**: compiled into the chain but not answering usable requests — the same 404/412 contract failures seen on later scans, so they never contributed a field
 - **LLM**: every provider returned 401/404 with placeholder keys
 
 ### Known Issues
@@ -270,8 +270,9 @@ Every video file that is processed is analysed — there is no size limit on ana
 
 1. The scanner calls `analyzer.AnalyzeVideo`, which starts an in-process loopback HTTP server (`127.0.0.1`, ephemeral port) serving the SMB file handle through `http.ServeContent`, so it honours `Range` requests. The same helper (`analyzer.ServeMedia`) is reused for frame extraction, so ffmpeg also reads only the byte ranges it needs.
 2. `ffprobe -show_format -show_streams -show_chapters` reads only the header bytes it needs (typically a few MB) instead of downloading the movie. The probe is bounded by a 5-minute context.
-3. The result lands on the `movie_versions` row: `quality_label`, `quality_score`, `container_format`, `overall_bitrate`, `duration_seconds`, `video_hdr`, `video_codec`, `video_profile`, `video_bitrate`, `video_framerate`, `video_resolution`, `video_colorspace`, `video_chroma`, `audio_tracks` (JSON), `subtitle_tracks` (JSON), `analysis_version`, `analyzed_at`.
-4. One `video_streams` row per video/audio/subtitle stream is written in the same transaction, so per-track queries work without parsing JSON.
+3. The quality label is classified by **width with tolerance** — 1080p is `width >= 1800` **or** `height >= 1000` — because a height-based test mislabels every letterboxed film: a 2.39:1 1080p release is 1920x800..816, so demanding `height >= 1080` reported 720p for most of a real library. The same tolerance applies to 4K (`>=3400w` or `>=1900h`), 1440p (`>=2500w` or `>=1400h`) and 720p (`>=1200w` or `>=680h`).
+4. The result lands on the `movie_versions` row: `quality_label`, `quality_score`, `container_format`, `overall_bitrate`, `duration_seconds`, `video_hdr`, `video_codec`, `video_profile`, `video_bitrate`, `video_framerate`, `video_resolution`, `video_colorspace`, `video_chroma`, `audio_tracks` (JSON), `subtitle_tracks` (JSON), `analysis_version`, `analyzed_at`.
+5. One `video_streams` row per video/audio/subtitle stream is written in the same transaction, so per-track queries work without parsing JSON.
 
 If ffprobe fails, the failure is logged as a warning and the movie is still catalogued — the version row simply has no analysis fields.
 
@@ -296,14 +297,27 @@ There is no size limit, for analysis or for frames. Both paths go through the lo
 
 ## Multi-Provider Metadata Chain
 
-`Enricher.Enrich` (`internal/metadata/enricher.go`) has three real stages. Only the first two are fallbacks; the rest are additive merges performed *after* a successful, validated TMDB result.
+`Enricher.Enrich` (`internal/metadata/enricher.go`) has three real stages. Only the first two are fallbacks; the rest are additive merges performed *after* an accepted TMDB result.
 
-1. **TMDB** (stage 1) — canonical title, poster, backdrop, cast, crew, genres, runtime. Result must pass `validateMovie`.
-   - On success, the following are merged onto the same record: **Watchmode** (streaming providers, release date, runtime, rating), **Trakt.tv** (rating, longer plot, genres, cast), **Simkl** (rating, plot, genres, cast), **Fanart.tv** (logo, clearart, discart). Each merge is skipped while its provider is in cooldown or `auth_failed`.
-2. **OMDB** (stage 2) — fallback when TMDB is unavailable or its result fails validation. Looks up by IMDb ID first, then title + year.
-3. **LLM** (stage 3) — fallback when stages 1–2 both fail **and** the filename parse confidence is below `scanner.metadata_confidence_threshold`.
+1. **TMDB** (stage 1) — canonical title, poster, backdrop, cast, crew, genres, runtime. Result must pass `acceptMovie`.
+   - On success, the following are merged onto the same record: **Watchmode** (streaming providers, release date, runtime, rating), **Trakt.tv** (rating, longer plot, genres, cast), **Simkl** (rating, plot, genres, cast), **Fanart.tv** (logo, clearart, discart). Each merge is skipped while its provider is in cooldown or `auth_failed`. All four are *integrated* but not productive right now: their requests are answered 404/412, so they contribute no fields (see [Known gaps](#known-gaps)).
+2. **OMDB** (stage 2) — fallback when TMDB is unavailable, has no match, or its result fails acceptance. Looks up by IMDb ID first, then title + year.
+3. **LLM** (stage 3) — fallback when stages 1–2 both fail **and** the filename parse confidence is below `scanner.metadata_confidence_threshold`. The title the LLM names is resolved through TMDB, so stage 3 can only succeed when TMDB has that record.
 
 The LLM is also reachable from the scanner *before* this chain: when the filename parse confidence is below the threshold, the scanner runs the ffprobe tag cross-check, and if that also falls short it asks the LLM for a title first and then calls `Enrich` with the LLM's answer. For a well-parsed filename no LLM call is made at all.
+
+### Acceptance vs completeness
+
+There are two gates, and they are deliberately different:
+
+- **`acceptMovie` decides whether the result is written at all.** A real title (>= 2 chars), a plausible year (1888 – current+2), a plot (>= 10 chars) and at least one external identifier (a TMDB id **or** an IMDb `tt` id) is enough. This is what makes the OMDB fallback rung reachable: no non-TMDB provider can supply a TMDB id, an original-size TMDB poster, cast, genres *and* runtime, so a stricter acceptance gate silently discarded every fallback result.
+- **`validateMovie` decides `complete` vs `partial`.** It demands the full TMDB field set (TMDB id, IMDb id, plot, 2-letter language, cast/actors, `image.tmdb.org/t/p/original` poster, genres, runtime). Failing it no longer rejects the row — it labels the row `partial`.
+
+### "No match" is not a provider failure
+
+An empty answer and a broken provider are different events. `errNotFound` marks the healthy empty answer (TMDB returned zero or undisambiguable results, OMDB replied `Movie not found!` / `Incorrect IMDb ID.`). All three stages record **success** for a not-found and only record a **failure** for a genuine fault, so an obscure title cannot burn a provider's `consecutive_failures` and cool it down for the rest of the scan. OMDB `Response="False"` payloads are classified: `Movie not found!` and `Incorrect IMDb ID.` are not-found, while `Invalid API key!` and `Request limit reached!` stay real failures.
+
+Provider health is attributed to the provider that actually faulted. Stage 3 resolves the LLM's title through TMDB, so the resulting TMDB miss is recorded as an LLM success, not an LLM failure — the LLM answered; TMDB has no record of that title.
 
 ### API Keys
 
@@ -320,7 +334,9 @@ watchmode:
 - **DeepSeek first.** The shipped `llm.yaml.example` puts DeepSeek (`https://api.deepseek.com/v1`, `deepseek-chat`) at `quality_score: 100`. DeepSeek is OpenAI-compatible, so it is normally declared with `type: "openai"`; a dedicated `type: "deepseek"` client also exists.
 - **Ordering:** `EnabledProviders()` filters `enabled: true` and sorts by `quality_score` descending.
 - **Sequential:** `llm.Client` holds a `sync.Mutex` for the whole `IdentifyMovie` call — exactly one request is in flight at a time.
-- **Cooldown / backoff:** failures transition `provider_state` to `cooling_down` with exponential backoff (`base << (consecutive_failures-1)`, capped at `MaxCooldownSeconds` = 300 s). Auth errors set `auth_failed`, which auto-resets after 24 h. A cooling-down or auth-failed provider is skipped, not retried.
+- **Cooldown / backoff:** transient failures transition `provider_state` to `cooling_down` with exponential backoff (`base << (consecutive_failures-1)`, capped at `MaxCooldownSeconds` = 300 s). A cooling-down or auth-failed provider is skipped, not retried.
+- **Terminal faults:** `400`, `401`, `403`, `404`, `412` and `422` are treated as configuration/contract faults — they cannot heal mid-scan — so they set `auth_failed` with a 24 h cooldown instead of an exponential backoff that would retry a broken endpoint. A `401`/`403` is a credential fault, a `400`/`404`/`412`/`422` a request-contract fault; both park the provider for 24 h and auto-reset afterwards.
+- **Not-found** answers are recorded as successes, never as failures — see [Acceptance vs completeness](#acceptance-vs-completeness).
 - **Quality gate:** if a provider returns confidence below `fallback_below_quality_score/100`, the next provider is tried.
 - **Token accounting:** `provider_state` keeps `total_requests`, `total_tokens`, `total_prompt_tokens`, `total_completion_tokens`, `total_failures`, `total_auth_failures`, `total_rate_limits` per provider.
 - **Audit:** `provider_events` records `state_transition`, `cooldown_start`, `cooldown_end`, `test_call`, `test_success`, `test_failure`, `admin_notified` with old/new state, error code, cooldown seconds and retry count.
@@ -351,7 +367,18 @@ All covers downloaded at TMDB `original` size (typically 2000x3000+ pixels) suit
 
 ## Validation Rules
 
-`Enricher.validateMovie` gates the *enriched movie* before it is written. An enriched movie is rejected unless every check passes:
+Two gates, in this order (both in `internal/metadata/enricher.go`).
+
+**`acceptMovie` — may this result be catalogued?** Failing it discards the result and moves down the fallback chain:
+
+| Field | Requirement |
+| --- | --- |
+| canonical_title | Length >= 2 |
+| year | 1888 – current_year+2 |
+| external identifier | A TMDB id > 0 **or** an IMDb id starting `tt` with length >= 7 |
+| plot | Length >= 10 |
+
+**`validateMovie` — is it `complete` or only `partial`?** Failing it does *not* reject the row; `finaliseAcceptance` labels it `partial`. Every check must pass for `complete`:
 
 | Field | Requirement |
 | --- | --- |
@@ -367,12 +394,17 @@ All covers downloaded at TMDB `original` size (typically 2000x3000+ pixels) suit
 | runtime | >0 |
 | poster_path | Must contain `image.tmdb.org/t/p/original` |
 
-Score ranges and local file existence are **not** validated. There is no version-level validation gate: a `movie_versions` row is written from whatever ffprobe reported, and analysis failure is logged as a warning rather than aborting the movie.
+`enrichment_status` therefore has three reachable values: `pending` (the default, not yet enriched), `partial` (accepted, but short of the strict field set) and `complete` (the strict set passed). Score ranges and local file existence are **not** validated. There is no version-level validation gate: a `movie_versions` row is written from whatever ffprobe reported, and analysis failure is logged as a warning rather than aborting the movie.
 
 ## Known gaps
 
 These are behaviours the code does not implement today, listed so the docs do not overpromise:
 
+- **Watchmode, Trakt and Simkl are integrated but unproductive.** As of the last live scan their requests are answered `404`/`412` and they contribute no data; an agent is repairing their request contracts. The code paths, gating and merge logic exist — the wire requests do not yet satisfy each API. Fanart.tv never records provider health at all, so a failing Fanart call is invisible in `provider_state`.
+- `provider_events` only ever receives `state_transition`, `cooldown_start` and `admin_notified`. `cooldown_end`, `test_call`, `test_success` and `test_failure` are declared but never written: the test-call helpers (`CanAttemptTestCall`, `UpdateProviderStateAfterTestCall`) have no callers, so the `testing` state is also never entered.
+- `provider_state.total_requests`, `total_tokens`, `total_prompt_tokens` and `total_completion_tokens` are written by the LLM client only (`recordTokenUsage`). The metadata clients never touch them, so a metadata provider's `total_requests` stays `0` no matter how many lookups it served. `total_rate_limits` is never incremented by anything.
+- `tmdb.enable_omdb_fallback` is parsed but never read: stage 2 runs whenever OMDB has a configured key, regardless of the flag.
+- A *genuine* TMDB transport error raised inside stage 3 (`enrichWithLLM` → `enrichWithTMDB`) is still attributed to the `llm` provider. Only a TMDB **miss** is correctly attributed as an LLM success.
 - `scan_logs` is never written. `db.LogScanEvent` exists but has no callers, so there is no per-endpoint scan history in the DB.
 - `logging.*` in `config.yaml` is unused: both binaries log through the default `slog` handler to stderr, with no file output or rotation. `logging.level` and `logging.format` are not applied either; only `logging.output` affects the *resolved* path.
 - `rescan.full_rescan_hours`, `rescan.detect_changes`, `rescan.state_file` and `scanner.skip_unchanged` are parsed but not enforced; the `scan_state` table is the only change-detection state.

@@ -9,6 +9,10 @@
 #   - Execution is strictly sequential: a mutex allows one request in flight
 #     across the whole chain.
 #   - A provider in cooldown or auth_failed is skipped without an HTTP call.
+#   - A not-found answer (e.g. no TMDB record for the title) is recorded as a
+#     SUCCESS, not a failure, so an obscure title cannot cool a healthy provider.
+#   - 400/401/403/404/412/422 are terminal configuration/contract faults: they
+#     set auth_failed with a 24 h cooldown instead of an exponential backoff.
 #   - If a provider returns confidence below fallback_below_quality_score/100,
 #     the next provider is tried.
 #

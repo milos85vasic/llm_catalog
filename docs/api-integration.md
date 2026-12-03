@@ -79,7 +79,7 @@ fanart_tv:
 **Free Tier:** Personal use (generous)
 **Authentication:** API Key
 
-**Behavior:** runs only after a validated TMDB result, only when `api_key` is non-empty, and only for movies with a `tmdb_id`. Banners and thumbs are not fetched.
+**Behavior:** runs only after an accepted TMDB result, only when `api_key` is non-empty, and only for movies with a `tmdb_id`. Banners and thumbs are not fetched. Failures are swallowed — `enrichArtwork` never records provider state, so Fanart.tv health does not appear in `provider_state`.
 
 **Endpoints Used:**
 - `/movies/{tmdb_id}` — All artwork for movie
@@ -102,7 +102,7 @@ watchmode:
 **Free Tier:** 2,500 credits/month
 **Authentication:** API Key
 
-**Behavior:** merged onto a validated TMDB result — fills streaming providers, and fills release date / runtime / rating only where those fields are still empty.
+**Behavior:** merged onto an accepted TMDB result — fills streaming providers, and fills release date / runtime / rating only where those fields are still empty. **Not producing data today:** the request is answered `404`/`412`, so nothing is merged; the contract is under repair.
 
 **Endpoints Used:**
 - `/title/search?tmdb_id={id}` — streaming sources for a TMDB ID (`SearchByTMDBID`). Note this is the *search* endpoint, not `/title/{id}/details`.
@@ -126,7 +126,7 @@ trakt:
 **Free Tier:** 200-1,000 requests/hour
 **Authentication:** Client ID
 
-**Behavior:** merged onto a validated TMDB result. A longer Trakt plot replaces the TMDB one; genres and cast fill only when empty.
+**Behavior:** merged onto an accepted TMDB result. A longer Trakt plot replaces the TMDB one; genres and cast fill only when empty. **Not producing data today:** the request is answered `404`/`412`, so nothing is merged; the contract is under repair.
 
 **Endpoints Used:**
 - `/movies/{id}` — Movie details by Trakt ID
@@ -151,7 +151,7 @@ simkl:
 **Free Tier:** Generous non-commercial
 **Authentication:** Client ID + Client Secret
 
-**Behavior:** merged onto a validated TMDB result, filling rating, plot, genres and cast only where empty.
+**Behavior:** merged onto an accepted TMDB result, filling rating, plot, genres and cast only where empty. **Not producing data today:** the request is answered `404`/`412`, so nothing is merged; the contract is under repair.
 
 **Endpoints Used:**
 - `/search/movies/{tmdb_id}` — Search by TMDB ID
@@ -162,25 +162,47 @@ simkl:
 
 ```text
 Stage 1: TMDB search + details
-  ├─ validateMovie passes?
-  │   ├─ merge Watchmode  (streaming, release date, runtime, rating gaps)
-  │   ├─ merge Trakt.tv   (rating, longer plot, genre/cast gaps)
-  │   ├─ merge Simkl      (rating, plot, genre/cast gaps)
-  │   ├─ merge Fanart.tv  (logo, clearart, discart URLs)
-  │   └─ return movie
-  └─ fails validation or errors → Stage 2
+  ├─ errors, or no match (not-found) → Stage 2
+  ├─ acceptMovie fails → Stage 2
+  └─ acceptMovie passes
+      ├─ merge Watchmode  (streaming, release date, runtime, rating gaps)
+      ├─ merge Trakt.tv   (rating, longer plot, genre/cast gaps)
+      ├─ merge Simkl      (rating, plot, genre/cast gaps)
+      ├─ merge Fanart.tv  (logo, clearart, discart URLs)
+      ├─ validateMovie → enrichment_status = 'complete'
+      └─ otherwise     → enrichment_status = 'partial'
+      return movie
 
 Stage 2: OMDB (by IMDb ID first, then title + year)
-  └─ validates → return movie   (currently always the title+year branch — see Known gaps)
+  └─ acceptMovie → return movie   (currently always the title+year branch — see Known gaps)
 
 Stage 3: LLM disambiguation
   └─ only when parser confidence < scanner.metadata_confidence_threshold
-     and stages 1–2 both failed
+     and stages 1–2 both failed; the LLM's title is then resolved through TMDB
 
 Fallback: fillMissingFields (TMDB details + credits) on any partial movie
 ```
 
 Each provider is gated by `ProviderStateManager.IsProviderReady`, so a provider that is cooling down or `auth_failed` is skipped without an HTTP call.
+
+### Acceptance vs completeness
+
+`acceptMovie` and `validateMovie` answer different questions:
+
+- **`acceptMovie` decides whether the result is written.** A real title (>= 2 chars), a plausible year (1888 – current+2), a plot (>= 10 chars) and at least one external identifier (a TMDB id **or** an IMDb `tt` id) is enough. This is what makes the OMDB fallback rung reachable at all: no non-TMDB provider can supply a TMDB id, an original-size TMDB poster, cast, genres *and* runtime, so using the strict field set as the acceptance gate silently discarded every fallback result — the opposite of what a fallback chain is for.
+- **`validateMovie` decides `complete` vs `partial`.** It demands the full TMDB field set. Failing it no longer rejects the row; `finaliseAcceptance` labels it `partial`, never silently `complete`.
+
+### "No match" is not a provider failure
+
+`errNotFound` separates "the provider answered correctly and has no match" from a real fault. All three stages record **success** for a not-found answer and only record a **failure** for a genuine fault:
+
+| Stage | Not-found (recorded as success) | Genuine fault (recorded as failure) |
+| --- | --- | --- |
+| TMDB | zero results, or results that cannot be disambiguated | transport, HTTP status, decode errors |
+| OMDB | `Movie not found!`, `Incorrect IMDb ID.` | `Invalid API key!`, `Request limit reached!`, other `Response="False"` payloads |
+| LLM | the LLM answered, but TMDB has no record of the title it named | the LLM call itself failed |
+
+Provider health is attributed to the provider that actually faulted: the TMDB miss inside stage 3 is an LLM *success*, because the LLM answered correctly.
 
 ## Provider Health and Audit Tables
 
@@ -200,13 +222,28 @@ Two tables back the health model, created by `db.ProviderStateManager.EnsureTabl
 | `total_requests`, `total_tokens`, `total_prompt_tokens`, `total_completion_tokens` | Cumulative usage |
 | `total_failures`, `total_auth_failures`, `total_rate_limits` | Cumulative failure classes |
 
-Token counters are written by the LLM client only (`recordTokenUsage` per completion); the metadata/artwork clients move `total_requests` / failure counters but never tokens, since none of those APIs report usage.
+The LLM client is the **only** writer of `total_requests` and the three token counters (`recordTokenUsage` per completion). The metadata/artwork clients never touch them, so a metadata provider's `total_requests` stays `0` no matter how many lookups it served. `total_failures` (and `total_auth_failures` on the terminal path) are written for every provider by `UpdateProviderStateAfterFailure`. `total_rate_limits` is never incremented by any code path.
 
-**`provider_events`** — append-only audit log with `event_type` in `state_transition`, `cooldown_start`, `cooldown_end`, `test_call`, `test_success`, `test_failure`, `admin_notified`, plus `old_state`, `new_state`, `error_code`, `error_message`, `cooldown_seconds`, `retry_count` and `created_at`.
+**`provider_events`** — append-only audit log with `event_type` in `state_transition`, `cooldown_start`, `cooldown_end`, `test_call`, `test_success`, `test_failure`, `admin_notified`, plus `old_state`, `new_state`, `error_code`, `error_message`, `cooldown_seconds`, `retry_count` and `created_at`. Only `state_transition`, `cooldown_start` and `admin_notified` are actually written today; the rest are declared and never emitted.
 
-Cooldown math: `base << (consecutive_failures - 1)`, capped at 300 s. Base is 1 s for every metadata provider and `deepseek`, 5 s for `llm`. `auth_failed` auto-resets after 24 hours.
+### What each state means for a scan
 
-Live view: `GET /api/v1/provider-states`.
+| State | Effect |
+| --- | --- |
+| `healthy` | Called normally. Set by a successful call *and* by a not-found answer |
+| `cooling_down` | Skipped without an HTTP call until `cooldown_until` (transient fault, exponential backoff) |
+| `testing` | Declared and tolerated by consumers; never entered today (the test-call helpers have no callers) |
+| `auth_failed` | Skipped for 24 h, then auto-reset by `IsProviderReady` and retried |
+
+Cooldown math:
+
+- **Transient fault:** `base << (consecutive_failures - 1)`, capped at 300 s. Base is 1 s for every metadata provider and `deepseek`, 5 s for `llm`.
+- **Terminal fault — `400`, `401`, `403`, `404`, `412`, `422`:** these are configuration/contract faults that cannot heal mid-scan, so they take the same 24 h cooldown as a credential failure instead of an exponential backoff that keeps retrying a broken endpoint. `auth_failed` auto-resets after 24 hours.
+- **Not found:** not a failure at all — recorded as success, so an obscure title cannot cool a healthy provider down (see the not-found table above).
+
+Counter reality: `total_requests` together with the three token counters is written by the LLM client only (`recordTokenUsage`); the metadata clients never touch them, so a metadata provider's `total_requests` stays `0`. `total_failures` and `total_auth_failures` are written for every provider by `UpdateProviderStateAfterFailure`. `total_rate_limits` is never incremented by any code path.
+
+Live view: `GET /api/v1/provider-states` (per-provider state, cooldown and last error — not the cumulative counters).
 
 ## Artwork Acquisition
 
@@ -329,7 +366,16 @@ It does **not** itself re-scan or re-analyse anything — you must run `./catalo
 
 ## Validation Rules
 
-`Enricher.validateMovie` gates the enriched movie. Every check must pass:
+Two gates in `internal/metadata/enricher.go`. `acceptMovie` decides whether a result may be written at all; failing it moves down the fallback chain:
+
+| Field | Requirement |
+| --- | --- |
+| canonical_title | Length >= 2 |
+| year | 1888 – current_year+2 |
+| external identifier | A TMDB id > 0 **or** an IMDb id starting `tt` with length >= 7 |
+| plot | Length >= 10 |
+
+`validateMovie` then decides `complete` vs `partial` (`finaliseAcceptance`). Failing it labels the row `partial` instead of rejecting it. Every check must pass for `complete`:
 
 | Field | Requirement |
 | --- | --- |
@@ -397,12 +443,18 @@ go test ./internal/analyzer/... -v
 **Cover download fails:** Check network connectivity and TMDB poster path
 **API rate limited:** Reduce `rate_limit_per_second` in config
 **Everything skipped:** `GET /api/v1/provider-states` and check `state` / `cooldown_until` — an `auth_failed` provider stays out of rotation for 24 hours
+**Provider stuck in `auth_failed` after a config fix:** a `400`/`404`/`412`/`422` is treated as a terminal contract fault, exactly like a `401`/`403`. Fixing the request or the key does not shorten the 24 h window; wait it out or clear the row
 
 ## Known gaps
 
 - `stats.api_keys_configured` is a hardcoded constant (`4`), not a count of configured credentials.
+- **Watchmode, Trakt and Simkl are integrated, request contracts under repair.** As of the last live scan those three return `404`/`412` and contribute no data: the code paths, gating and merge logic all exist, but the wire requests do not yet satisfy each API. Treat their sections above as the intended contract, not a description of current output. Fanart.tv never records provider state, so its health is invisible in `provider_state`.
+- `provider_events` only ever receives `state_transition`, `cooldown_start` and `admin_notified`; `cooldown_end`, `test_call`, `test_success` and `test_failure` are declared but never emitted, and no code enters the `testing` state.
+- `provider_state.total_requests` and the token counters are written by the LLM client only; metadata providers keep `total_requests = 0`. `total_rate_limits` is never incremented.
+- `tmdb.enable_omdb_fallback` is parsed but never read: stage 2 runs whenever OMDB has a key configured.
+- A genuine TMDB transport error raised inside stage 3 is still recorded against the `llm` provider; only a TMDB *miss* is correctly attributed as an LLM success.
 - Watchmode, Fanart.tv, Trakt and Simkl expose a single credential each; the multi-key rotation described in older revisions of this document applies to OMDB only.
 - Fanart.tv URLs are stored on the `movies` row (`logo_path`, `clearart_path`, `discart_path`) but the images are not downloaded to `assets/`; `/api/v1/artwork/{movie_id}/{type}` serves the file path if one exists on disk.
 - The API has no write surface other than `POST /api/v1/movies/{id}/reprocess`; there is no trigger-scan endpoint, so scanning remains a CLI operation. The reprocess handler also 404s on an unknown `id` rather than queueing nothing.
-- **Trakt merge is effectively unreachable in practice.** `Enricher.Enrich` passes `m.TMDBID` into `TraktClient.GetMovie`, but that method requests `/movies/{id}`, which Trakt resolves as a *Trakt* ID. Unless a Trakt ID happens to equal the TMDB ID the call 404s and the merge is skipped. This needs a code fix (look up by `trakt_id`/slug first); the docs describe the intended chain, not today's success rate.
+- **Trakt merge was unreachable, and the contract is being repaired now.** `Enricher.Enrich` passes `m.TMDBID` into `TraktClient.GetMovie`, but `/movies/{id}` is Trakt's *own* id namespace, so a TMDB id 404s for most titles and the merge is skipped. Combined with missing `trakt-api-key` / `trakt-api-version` headers and the Watchmode/Simkl request shapes, that is why all three return 404/412 and contribute nothing. Read the sections above as the intended contract and this list as the current truth until a live scan shows real fields landing.
 - **The OMDB IMDb-ID lookup path never fires.** In `Enrich` the TMDB result is assigned inside the `if tmdbReady` block (`m, err := ...`), so the outer movie is still nil when stage 2 runs; `enrichWithOMDB` therefore always takes the title + year branch. Also a code fix, not a documentation gap.

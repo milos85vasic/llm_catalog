@@ -125,7 +125,7 @@ Frame extraction does **not** require downloading the file: ffmpeg reads it thro
 | image_base_url | string | `https://image.tmdb.org/t/p` |
 | timeout_seconds | int | Request timeout |
 | rate_limit_per_second | int | Max TMDB requests/sec. Defaults to 4 when unset or <= 0 |
-| enable_omdb_fallback | bool | Fall back to OMDB on failure |
+| enable_omdb_fallback | bool | Parsed but **unused** — the OMDB stage runs whenever OMDB has a key configured, regardless of this flag |
 
 ### omdb
 
@@ -250,10 +250,12 @@ The chain is DeepSeek-first. Providers are filtered by `enabled: true` and then 
 Cooldown and accounting are not configured in YAML — they are persisted in the database by `db.ProviderStateManager`:
 
 - Base cooldown seconds: `1` for `tmdb`, `omdb`, `fanarttv`, `watchmode`, `trakt`, `simkl` and `deepseek`; `5` for `llm`.
-- Exponential backoff: `base << (consecutive_failures - 1)`, capped at **300 s** (`MaxCooldownSeconds`).
+- Transient-fault backoff: `base << (consecutive_failures - 1)`, capped at **300 s** (`MaxCooldownSeconds`).
+- Terminal faults — `400`, `401`, `403`, `404`, `412`, `422` — are configuration/contract faults that cannot heal mid-scan, so they set `auth_failed` with a **24 h** cooldown instead of an exponential backoff.
 - `auth_failed` providers are skipped and auto-reset after 24 hours.
-- Cumulative counters on `provider_state`: `total_requests`, `total_tokens`, `total_prompt_tokens`, `total_completion_tokens`, `total_failures`, `total_auth_failures`, `total_rate_limits`.
-- `provider_events` is an append-only audit log of `state_transition`, `cooldown_start`, `cooldown_end`, `test_call`, `test_success`, `test_failure` and `admin_notified`.
+- A not-found answer is recorded as a *success*, not a failure, so obscure titles cannot cool a provider down.
+- Cumulative counters on `provider_state`: `total_requests`, `total_tokens`, `total_prompt_tokens`, `total_completion_tokens`, `total_failures`, `total_auth_failures`, `total_rate_limits`. Only `total_failures` (all providers, via `UpdateProviderStateAfterFailure`) and the LLM's request/token counters are actually written today.
+- `provider_events` is an append-only audit log. `state_transition`, `cooldown_start` and `admin_notified` are written; `cooldown_end`, `test_call`, `test_success` and `test_failure` are declared but never emitted.
 
 Live state is exposed by `GET /api/v1/provider-states`.
 
@@ -290,3 +292,8 @@ execution:
 - `scanner.hash_algorithm` is parsed and defaulted to `sha256`, but nothing reads it: `computeFingerprint` always hashes with SHA-256.
 - `database.max_open_connections` / `database.max_idle_connections` are parsed but unused; `db.Open` hardcodes a 4/4 pool.
 - `logging.level`, `logging.format`, `logging.rotate_max_size_mb` and `logging.rotate_max_backups` are parsed but unused. Only `logging.output` has an effect — and only on the resolved path that `storage.logs_dir` is derived from, not on where records go (stderr).
+- `tmdb.enable_omdb_fallback` is parsed and never read: the OMDB stage depends only on OMDB having a key, not on this flag.
+- `provider_state.total_requests` and the token counters are written by the LLM client only, so metadata providers keep `total_requests = 0`; `total_rate_limits` is never incremented.
+- The `testing` provider state and the `cooldown_end` / `test_call` / `test_success` / `test_failure` event types are declared but never produced — the test-call path has no callers.
+- Fanart.tv has no health reporting: `enrichArtwork` discards its errors, so a failing Fanart key never appears in `provider_state`.
+- Watchmode, Trakt and Simkl are integrated but return `404`/`412` on their requests as of the last live scan and contribute no data; their request contracts are under repair. Their config blocks are correct and need no change.

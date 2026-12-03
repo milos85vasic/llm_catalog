@@ -6,8 +6,8 @@ This directory contains all documentation, design specs, and operational materia
 |----------|---------|
 | `configuration.md` | Full configuration reference for `config.yaml` and `llm.yaml`, including `.example` usage |
 | `architecture.md` | System design, concurrency model, ffprobe analysis pipeline, DB schema, provider state |
-| `api-integration.md` | Every metadata/artwork/streaming provider contract, the enrichment chain order, and the REST API surface |
-| `operations.md` | Scanning, rescanning, DB reset, provider health, recovery, backup, local CI, error handling |
+| `api-integration.md` | Every metadata/artwork/streaming provider contract, the enrichment acceptance/validation gates, provider states, and the REST API surface |
+| `operations.md` | Scanning, rescanning, DB reset, provider health and states, recovery, backup, local CI, error handling |
 | `superpowers/specs/` | Approved design documents (brainstorming gate) |
 | `superpowers/plans/` | Implementation plans derived from those specs |
 

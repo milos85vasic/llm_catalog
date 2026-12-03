@@ -142,6 +142,8 @@ tmdb:
   image_base_url: "https://image.tmdb.org/t/p"
   timeout_seconds: 15
   rate_limit_per_second: 4
+  # Parsed but NOT read: the OMDB stage runs whenever OMDB has a key, whatever
+  # this is set to. Kept for forward compatibility.
   enable_omdb_fallback: true
 
 # ---------------------------------------------------------------------------
@@ -158,6 +160,8 @@ omdb:
 
 # ---------------------------------------------------------------------------
 # Fanart.tv — high-quality artwork (logos, clearart, discart)
+# Only used for movies that already have a tmdb_id. Its failures are not
+# recorded in provider_state, so a bad key is silent here.
 # ---------------------------------------------------------------------------
 fanart_tv:
   api_key: "YOUR_FANART_TV_API_KEY"
@@ -167,6 +171,8 @@ fanart_tv:
 
 # ---------------------------------------------------------------------------
 # Watchmode — streaming availability
+# Integrated but NOT producing data today: requests are answered 404/412 and
+# contribute no fields. The request contract is under repair.
 # ---------------------------------------------------------------------------
 watchmode:
   api_key: "YOUR_WATCHMODE_API_KEY"   # single key only — no api_keys list
@@ -176,6 +182,8 @@ watchmode:
 
 # ---------------------------------------------------------------------------
 # Trakt.tv — movie metadata, ratings, and social data
+# Integrated but NOT producing data today: requests are answered 404/412 and
+# contribute no fields. The request contract is under repair.
 # ---------------------------------------------------------------------------
 trakt:
   client_id: "YOUR_TRAKT_CLIENT_ID"
@@ -186,10 +194,12 @@ trakt:
 
 # ---------------------------------------------------------------------------
 # Simkl — multi-media tracking and ratings
+# Integrated but NOT producing data today: requests are answered 404/412 and
+# contribute no fields. The request contract is under repair.
 # ---------------------------------------------------------------------------
 simkl:
   client_id: "YOUR_SIMKL_CLIENT_ID"
-  client_secret: "YOUR_SIMLK_CLIENT_SECRET"
+  client_secret: "YOUR_SIMKL_CLIENT_SECRET"
   base_url: "https://api.simkl.com"
   timeout_seconds: 15
   rate_limit_per_second: 1

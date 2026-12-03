@@ -321,6 +321,41 @@ Because fixes 1 and 2 change the meaning of already-written rows, the database w
 reset and rebuilt with the final binary rather than patched in place — the three
 defects are indistinguishable from correct data once stored.
 
+## Progress snapshot
+
+| Metric | Value |
+|---|---|
+| Movies catalogued | 682 |
+| Versions | 878 |
+| Assets (covers/thumbnails/frames) | 10,390 |
+| Video streams (video/audio/subtitle) | 2,394 |
+| Subtitles | 341 |
+| Enrichment complete / partial | 604 / 78 (89 % complete) |
+| Quality label spread | 1080p 592, SD 175, 720p 102, 4K 1 |
+| Storage location | `/mnt/DATA7TB/llm_catalog` (root FS recovered to ~500 G free) |
+
+Provider health after the hardening: `tmdb`, `omdb`, `llm`, `deepseek-primary` all
+`healthy` with 0 consecutive failures; `trakt`, `watchmode`, `simkl` `auth_failed`
+with a single recorded failure each (contained, not thrashing).
+
+## Active workstreams (parallel agents)
+
+| Agent | Scope | Purpose |
+|---|---|---|
+| provider-fix | `internal/metadata/{trakt,watchmode,simkl}.go` | Fix the 404/412 request contracts so those three integrations actually return data |
+| docs-final | markdown only | Re-sync docs with tiered acceptance, not-found semantics, terminal 4xx cooldowns, version lifecycle, width-based labels |
+| code-review | read-only | Independent adversarial review of the whole Go codebase |
+| live-verify | read-only | Data-quality audit of the live catalogue + full REST API exercise |
+
+## Known gaps (honest)
+
+- `trakt`, `watchmode` and `simkl` currently contribute **no data**: their request
+  contracts return 404/412 and an agent is correcting them. They are contained so
+  they cost nothing, but they are not yet useful.
+- `fcm-router` (the free-model LLM fallback) points at `localhost:19280`, which is
+  not running on this host; it stays in cooldown. DeepSeek is unaffected.
+- Phase 2 clients do not exist. FTP/NFS/HTTPS/WebDAV endpoints are future work.
+
 ## Decisions made autonomously
 
 - Scan depth: analyse **every** video (operator decision). The previous 500 MB

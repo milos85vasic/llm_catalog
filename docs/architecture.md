@@ -28,7 +28,7 @@ The Movie Catalog Utility is a single Go binary (`catalog`) driven by a bash wra
 - **Root division:** `root_division_depth` (default 1 when unset) collects the directories at that depth and passes them to the producer as extra walk roots, so overlapping or duplicated subtrees are visited once (`dedupePaths` + a `visited` set). It does not pin a subtree to a specific worker.
 - **Listing parallelism:** directory listings in one level run under a semaphore of `endpoint.max_concurrent_listings` (default 8); each level is joined before descending, so memory is proportional to a single level rather than the whole tree.
 - **Database access:** SQLite with WAL mode via `db.Open` (a pool of 4 connections, `busy_timeout=10000`, `synchronous=NORMAL`, foreign keys on). Every write goes through `withWriteTx`, which holds `s.dbMu` for the whole transaction, so writes are serialised even though reads share the pool.
-- **Write transactions per file:** three short ones — (1) movie upsert, (2) version insert as `processing_status = 'pending'`, (3) streams + assets + subtitles/matches + `scan_state` + derived `total_versions`, ending by flipping the version to `'complete'`. Asset generation (cover download, ffmpeg) deliberately runs *outside* any transaction, so the write lock is never held across a download or an encode. A run interrupted between (1) and (2) leaves a version-less movie (reclaimed by `db.DeleteOrphanMovies`); one interrupted before (3) commits leaves a `pending` version, which a rescan retries instead of trusting.
+- **Write transactions per file:** three short ones — (1) movie upsert, (2) version insert as `processing_status = 'pending'`, (3) streams + assets + subtitles/matches + `scan_state` + derived `total_versions`, ending by flipping the version to `'complete'`. The flip is inside that same transaction (`db.UpdateProcessingStatusTx`), so `complete` means streams, assets, subtitles and scan state were all committed together — never a version marked complete before its rows existed. Asset generation (cover download, ffmpeg) deliberately runs *outside* any transaction, so the write lock is never held across a download or an encode. A run interrupted between (1) and (2) leaves a version-less movie (reclaimed by `db.DeleteOrphanMovies` at the start of the next `Scan`); one interrupted before (3) commits leaves a `pending` version, which a rescan retries instead of trusting.
 - **Scan state:** one fingerprint row per **file** (`directory_path`, `file_path`, `fingerprint`, `scanned_at`) in the `scan_state` table, upserted inside transaction (3).
 - **Rate limiting:** token-bucket limiter per API client to respect `rate_limit_per_second`.
 - **LLM execution:** Strictly sequential — a `sync.Mutex` in `llm.Client` guards the whole `IdentifyMovie` call, so one provider request is in flight at a time. Fallback moves down the quality-ordered chain.
@@ -92,9 +92,11 @@ On rescan:
 
 1. Walk directories, compare fingerprints against `scan_state`.
 2. Skip a file when its fingerprint is unchanged **and** its version `processing_status` is already `complete`.
-3. Re-process when the file is new, changed, or was left in a non-`complete` state.
+3. Re-process when the file is new, changed, or was left in a non-`complete` state (a `pending` version is retried, never trusted).
 4. Also skip when the same fingerprint is already catalogued `complete` for another version (dedupe across endpoints).
 5. Update `scan_state` atomically per file inside the same transaction as the version.
+
+Orphan movies left by a hard interruption between the movie and version transactions are deleted at the start of every `Scan` (`db.DeleteOrphanMovies`), so `versions >= movies` holds and the next scan re-creates them cleanly.
 
 ## Database Schema
 
@@ -131,7 +133,7 @@ movies (
   poster_path TEXT, backdrop_path TEXT, logo_path TEXT, clearart_path TEXT, discart_path TEXT,
   local_poster_path TEXT, local_backdrop_path TEXT, local_logo_path TEXT,
   local_clearart_path TEXT, local_discart_path TEXT,
-  enrichment_status TEXT DEFAULT 'pending',   -- pending | complete | failed
+  enrichment_status TEXT DEFAULT 'pending',   -- pending | partial | complete
   enrichment_version INTEGER DEFAULT 1,
   last_enriched_at TEXT,
   enrichment_sources TEXT,        -- JSON array
@@ -262,10 +264,37 @@ provider_events (
 `db.ProviderStateManager` is created by `cmd/catalog` (`EnsureTables`) and by the API when serving `/api/v1/provider-states`.
 
 - Providers tracked: `tmdb`, `omdb`, `fanarttv`, `watchmode`, `trakt`, `simkl`, `llm`, `deepseek`.
-- Base cooldown per provider (`ProviderStateConstants`): 1 s for the metadata providers and `deepseek`; 5 s for `llm`.
-- Backoff on repeated failures is `base << (consecutive_failures-1)`, capped at 300 s (`MaxCooldownSeconds`).
-- `auth_failed` is auto-reset after a 24-hour cooldown; until then the provider is skipped.
-- Every state change, cooldown boundary and test call is appended to `provider_events` for audit.
+
+### States and what each one means for a scan
+
+| State | Meaning for the scan |
+| --- | --- |
+| `healthy` | Called normally. Set by every successful call and by every *not found* answer. |
+| `cooling_down` | Skipped without an HTTP call until `cooldown_until`. Entered on a transient fault. |
+| `testing` | Declared and accepted by all consumers, but never entered today — the test-call helpers have no callers (see [Known gaps](#known-gaps--non-claims)). |
+| `auth_failed` | Skipped until `cooldown_until` (24 h), then auto-reset to `cooling_down` by `IsProviderReady` and tried again. |
+
+### Failure classification
+
+- **Not found is not a failure.** `errNotFound` distinguishes "the provider answered correctly and has no match" from a real fault (TMDB: zero or undisambiguable results; OMDB: `Movie not found!` / `Incorrect IMDb ID.`). Not-found calls record `UpdateProviderStateAfterSuccess`; only genuine faults record a failure. Charging misses as failures burned `consecutive_failures`, tripped the cooldown, and then silently skipped that provider for unrelated titles for the rest of the scan.
+- **Terminal faults take the long cooldown.** `400`, `401`, `403`, `404`, `412` and `422` are configuration/contract faults that cannot self-heal mid-scan, so `UpdateProviderStateAfterFailure` sets `auth_failed` with a 24-hour `cooldown_until` (and still increments `total_auth_failures`) rather than an exponential backoff that keeps retrying a broken endpoint. `401`/`403` are credential faults; `400`/`404`/`412`/`422` are request-contract faults.
+- **Transient faults** use exponential backoff: `base << (consecutive_failures-1)`, capped at 300 s (`MaxCooldownSeconds`).
+- **Base cooldown per provider** (`ProviderStateConstants`): 1 s for the metadata providers and `deepseek`; 5 s for `llm`.
+- **Attribution follows the faulting provider.** Stage 3 resolves the LLM-identified title through TMDB, so a TMDB *miss* there is recorded as an LLM **success**, not an LLM failure.
+
+### Counters
+
+- Written by the LLM client only (`recordTokenUsage`): `total_requests`, `total_tokens`, `total_prompt_tokens`, `total_completion_tokens`.
+- Written by `UpdateProviderStateAfterFailure` for every provider: `total_failures`, and `total_auth_failures` on the terminal path.
+- `total_rate_limits` exists in the schema but nothing increments it; metadata providers therefore keep `total_requests = 0` no matter how many lookups they served.
+
+### Audit log reality
+
+`provider_events` in practice receives `state_transition`, `cooldown_start` and `admin_notified`. `cooldown_end`, `test_call`, `test_success` and `test_failure` are declared but never written — the test-call path has no callers.
+
+`GET /api/v1/provider-states` exposes the per-provider view (`provider_name`, `state`, `cooldown_until`, `consecutive_failures`, `last_error_code`, `last_error_message`, `last_success_at`, `last_failure_at`, `retry_count`); the cumulative counters are not part of that response and have to be read from SQLite.
+
+Fanart.tv is the exception that proves the rule: `enrichArtwork` swallows its errors and never touches `provider_state`, so Fanart health is not observable there.
 
 See [configuration.md](configuration.md#llmyaml) for the LLM chain and [api-integration.md](api-integration.md#provider-health-and-audit-tables) for the provider table contract.
 
@@ -274,7 +303,7 @@ See [configuration.md](configuration.md#llmyaml) for the LLM chain and [api-inte
 There are **two** LLM entry points, and only the second is the fallback stage of the enrichment chain.
 
 1. **Scanner identification (before enrichment).** `processVideoFile` only reaches it when `parser.ParseFilename` confidence is below `scanner.metadata_confidence_threshold` *and* the ffprobe tag cross-check (`opencvCrossCheck`, which reads `format_tags=title`/`comment`) does not reach that threshold either. The scanner then calls `llm.Client.IdentifyMovie` under `scanner.llmMu` and passes the returned title/year to `Enricher.Enrich`. Note that `opencvCrossCheck` invokes ffprobe on the share-relative path rather than the loopback URL, so on an SMB-only library it normally finds no tags and the LLM branch is taken.
-2. **Enricher stage 3 (after TMDB and OMDB).** `Enrich` asks the LLM only when stages 1–2 produced no `validateMovie`-passing result **and** the `parsed.Confidence` it was called with is below `metadata_confidence_threshold`. A filename that cleared the threshold never triggers it.
+2. **Enricher stage 3 (after TMDB and OMDB).** `Enrich` asks the LLM only when stages 1–2 produced no `acceptMovie`-passing result **and** the `parsed.Confidence` it was called with is below `metadata_confidence_threshold`. A filename that cleared the threshold never triggers it. Stage 3 then resolves the title the LLM named through TMDB, so it succeeds only when TMDB has that record.
 
 Either way `llm.Client.IdentifyMovie` walks the enabled providers in `quality_score` descending order, one request at a time, skipping any provider in cooldown or `auth_failed`. A result whose confidence is below `fallback_below_quality_score/100` is rejected and the next provider is tried.
 
@@ -302,6 +331,10 @@ Behaviours this document deliberately does not claim:
 - Frame sampling covers an opening window only (≤120 s), not the whole runtime. It is a contact sheet, not full-film coverage.
 - Only `smb://` roots scan. FTP/NFS/HTTPS/WebDAV endpoints are future work.
 - Phase 2 clients (anything reading the DB or API) do not exist in this repository.
+- The `testing` state, the `cooldown_end` / `test_call` / `test_success` / `test_failure` event types and the test-call helpers are declared but never exercised: no code sets `testing` or writes those events.
+- `provider_state.total_requests` is incremented by the LLM client only; metadata providers never increment it, and `total_rate_limits` is never incremented at all.
+- Fanart.tv failures are swallowed by `enrichArtwork` and never recorded in `provider_state`, so that provider's health is not observable.
+- Watchmode, Trakt and Simkl are wired into the merge path but their requests are answered 404/412 today, so they contribute no fields. Fanart.tv likewise contributes no live artwork. The chain is implemented; the wire contracts are under repair.
 
 ## Phases
 

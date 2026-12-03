@@ -63,7 +63,7 @@ The API is read-only apart from `POST /api/v1/movies/{id}/reprocess`. Nothing in
 3. It compares that fingerprint against `scan_state` for the same path.
 4. A file is skipped when the fingerprint is unchanged **and** its version `processing_status` is `complete`.
 5. A file is also skipped when the same fingerprint already exists on a `complete` version elsewhere in the catalogue (cross-endpoint dedupe).
-6. Only new, changed, or incompletely-processed files go through analysis, metadata enrichment and asset generation.
+6. Only new, changed, or incompletely-processed files go through analysis, metadata enrichment and asset generation. A version left in `pending` by an interrupted run is therefore retried, not trusted.
 
 Only `./catalog-scan rescan` performs change detection. `./catalog-scan scan` re-processes every file it finds.
 
@@ -75,7 +75,7 @@ For every video file that is not skipped, in order:
 2. **Filename parsing** with a confidence score.
 3. **Identification** — if confidence is at or above `scanner.metadata_confidence_threshold`, enrichment proceeds with the parsed title. Otherwise the ffprobe `format_tags` cross-check runs first, and only if that also falls short is the LLM asked. Enrichment itself is TMDB, then OMDB on failure.
 4. **Assets** — cover download, thumbnails, and (if `generate_video_thumbnails`) frames. Frames are read by ffmpeg through the loopback range server, so there is no size cap and no local copy of the video; sampling is bounded to an opening window of at most 120 s (10 frames), so it never reads the whole runtime.
-5. **Three short transactions**, not one: (a) the movie upsert, (b) the version row with analysis fields — inserted as `processing_status = 'pending'` — and (c) `video_streams` rows, `assets` rows, subtitle rows and matches, the `scan_state` fingerprint, the derived `total_versions`, and finally the flip to `processing_status = 'complete'`. Cover/frame generation happens between (b) and (c), outside any transaction, so the SQLite write lock is never held across a download or an ffmpeg run. A run that dies before (c) commits leaves a `pending` version (retried by the next rescan) or, if it dies before (b), a version-less movie (reclaimed by `db.DeleteOrphanMovies`).
+5. **Three short transactions**, not one: (a) the movie upsert, (b) the version row with analysis fields — inserted as `processing_status = 'pending'` — and (c) `video_streams` rows, `assets` rows, subtitle rows and matches, the `scan_state` fingerprint, the derived `total_versions`, and finally the flip to `processing_status = 'complete'`. That flip happens inside transaction (c), so `complete` means the streams, assets, subtitles and scan state were committed in the same transaction — a version is never marked complete before its rows exist. Cover/frame generation happens between (b) and (c), outside any transaction, so the SQLite write lock is never held across a download or an ffmpeg run. A run that dies before (c) commits leaves a `pending` version (retried by the next scan) or, if it dies before (b), a version-less movie — reclaimed by `db.DeleteOrphanMovies`, which runs at the start of every `Scan`.
 
 A failed analysis or asset step never aborts the movie; each is a warning.
 
@@ -98,13 +98,22 @@ This resets every version of that movie to `processing_status = 'pending'` (clea
 
 ## Provider Health
 
-Every provider call is gated on `provider_state`. When a provider starts failing:
+Every provider call is gated on `provider_state`. The four states and what each means for a scan:
 
-- It transitions to `cooling_down` with `cooldown_until = now + base << (consecutive_failures-1)` seconds, capped at 300 s.
+| State | Effect |
+| --- | --- |
+| `healthy` | Called normally. Set by a successful call *and* by a not-found answer |
+| `cooling_down` | Skipped entirely until `cooldown_until` — no HTTP call, no retry storm |
+| `testing` | Declared and tolerated; never entered today, because the test-call helpers have no callers |
+| `auth_failed` | Skipped for 24 h, then auto-reset by `IsProviderReady` and retried |
+
+When a provider starts failing:
+
+- A **transient** fault moves it to `cooling_down` with `cooldown_until = now + base << (consecutive_failures-1)` seconds, capped at 300 s.
 - Base cooldown is 1 s for metadata providers and `deepseek`, 5 s for `llm`.
-- It is skipped entirely while cooling down — no HTTP call, no retry storm.
-- An auth error sets `auth_failed`, which is excluded for 24 hours and then auto-resets.
-- Every transition is appended to `provider_events` for audit.
+- A **terminal** fault — `400`, `401`, `403`, `404`, `412`, `422` — means the request or credential is wrong and cannot heal mid-scan. Those set `auth_failed` with a full 24-hour cooldown instead of an exponential backoff that keeps retrying a broken endpoint. `401`/`403` are credential faults; `400`/`404`/`412`/`422` are request-contract faults. Fixing the config does *not* shorten the window — wait it out or clear the row by hand.
+- A **not found** answer is not a failure: `errNotFound` makes the enricher record a *success*, so a run of obscure titles cannot cool a working provider down for the rest of the scan. OMDB `Movie not found!` / `Incorrect IMDb ID.` count as not-found; `Invalid API key!` / `Request limit reached!` remain failures.
+- Every transition is appended to `provider_events` — in practice `state_transition`, `cooldown_start` and `admin_notified` only.
 
 Inspect live state:
 
@@ -117,13 +126,17 @@ curl -s http://localhost:8080/api/v1/provider-states | jq
 SELECT provider_name, state, cooldown_until, consecutive_failures
 FROM provider_state WHERE state != 'healthy';
 
--- Cumulative token spend per provider
+-- Cumulative token spend per provider (LLM providers only — see Known gaps)
 SELECT provider_name, total_requests, total_tokens, total_failures, total_auth_failures
 FROM provider_state ORDER BY total_tokens DESC;
 
 -- Recent state changes
 SELECT created_at, provider_name, event_type, old_state, new_state, error_message
 FROM provider_events ORDER BY id DESC LIMIT 50;
+
+-- A version that never finished: interrupted run, retried on the next scan
+SELECT id, movie_id, file_path, processing_status
+FROM movie_versions WHERE processing_status != 'complete';
 ```
 
 ## Error Handling & Recovery
@@ -406,7 +419,11 @@ is not changed.
 
 ## Known gaps
 
-- No resume-after-interruption: an endpoint that fails mid-walk is retried from its root on the next run.
+- No resume-after-interruption: an endpoint that fails mid-walk is retried from its root on the next run. Per-file work is not lost, though — an interrupted file stays `pending` and is retried.
+- `provider_state.total_requests` and the three token counters are written by the LLM client only; metadata providers never increment them, so their `total_requests` stays `0`. `total_rate_limits` is never incremented by anything.
+- `provider_events` only receives `state_transition`, `cooldown_start` and `admin_notified`; `cooldown_end`, `test_call`, `test_success` and `test_failure` are declared but never emitted, and nothing enters the `testing` state.
+- Fanart.tv failures are swallowed by `enrichArtwork` and never recorded in `provider_state`, so that provider's health is invisible here.
+- Watchmode, Trakt and Simkl are integrated and wired in, but their requests are answered `404`/`412` as of the last live scan and they contribute no data. Their request contracts are under repair; until then expect them in `auth_failed` after 24 h cooldowns rather than producing fields.
 - `scan_logs` is never written, so per-endpoint scan history does not exist in the DB.
 - `logging.*` rotate settings and `scanner.skip_unchanged` are parsed but unused; the DB `scan_state` table is the only change-detection state. `storage.temp_dir` is resolved and exposed but nothing in the binary sets `TMPDIR` from it yet — export it yourself before long scans.
 - Nothing installs a rotating file log handler, so `logging.output` (defaulted under `<base_dir>/logs/`) is advisory only.
