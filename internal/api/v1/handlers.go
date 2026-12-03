@@ -236,12 +236,14 @@ func HandleGetMovie(database *sql.DB) gin.HandlerFunc {
 
 		var m MovieDetail
 		var genresJSON, keywordsJSON, castJSON, crewJSON, enrichmentSourcesJSON string
+		var originCountryJSON string
 		// COALESCE keeps nullable columns from failing the scan: the schema allows NULL
 		// for every metadata column, and Scan cannot convert NULL into a Go value.
 		err = database.QueryRow(
 			`SELECT id, canonical_title, COALESCE(original_title, ''), COALESCE(year, 0),
 			 COALESCE(tmdb_id, 0), COALESCE(imdb_id, ''), COALESCE(plot, ''), COALESCE(tagline, ''),
-			 COALESCE(language, ''), COALESCE(genres, ''), COALESCE(keywords, ''), COALESCE("cast", ''),
+			 COALESCE(language, ''), COALESCE(origin_country, ''),
+			 COALESCE(genres, ''), COALESCE(keywords, ''), COALESCE("cast", ''),
 			 COALESCE(crew, ''), COALESCE(actors, ''), COALESCE(score_imdb, 0),
 			 COALESCE(score_rotten_tomatoes, 0), COALESCE(score_metacritic, 0), COALESCE(score_tmdb, 0),
 			 COALESCE(runtime, 0), COALESCE(certification, ''), COALESCE(release_dates, ''),
@@ -252,7 +254,8 @@ func HandleGetMovie(database *sql.DB) gin.HandlerFunc {
 			 FROM movies WHERE id = ?`,
 			id,
 		).Scan(&m.ID, &m.CanonicalTitle, &m.OriginalTitle, &m.Year, &m.TMDBID, &m.IMDBID,
-			&m.Plot, &m.Tagline, &m.Language, &genresJSON, &keywordsJSON, &castJSON, &crewJSON,
+			&m.Plot, &m.Tagline, &m.Language, &originCountryJSON,
+			&genresJSON, &keywordsJSON, &castJSON, &crewJSON,
 			&m.Actors, &m.ScoreIMDB, &m.ScoreRottenTomatoes, &m.ScoreMetacritic,
 			&m.ScoreTMDb, &m.Runtime, &m.Certification, &m.ReleaseDate, &m.PosterPath,
 			&m.BackdropPath, &m.LogoPath, &m.ClearartPath, &m.DiscartPath, &m.TotalVersions,
@@ -269,6 +272,17 @@ func HandleGetMovie(database *sql.DB) gin.HandlerFunc {
 		}
 
 		// Parse JSON fields from SQLite text columns
+		//
+		// origin_country was declared on MovieDetail and in the OpenAPI contract but never
+		// selected here, so the API advertised a field it always sent as null - which a
+		// generated client expecting an array would choke on. The column existed all along.
+		if err := json.Unmarshal([]byte(originCountryJSON), &m.OriginCountry); err != nil {
+			m.OriginCountry = []string{}
+		}
+		if m.OriginCountry == nil {
+			// An absent value is an empty list, never null: the contract says array.
+			m.OriginCountry = []string{}
+		}
 		if err := json.Unmarshal([]byte(genresJSON), &m.Genres); err != nil {
 			m.Genres = []string{}
 		}

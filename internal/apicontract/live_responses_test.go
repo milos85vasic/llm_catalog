@@ -258,21 +258,19 @@ func (d contractDrift) key() string {
 	return fmt.Sprintf("%s %s %d %s %s", d.method, d.path, d.status, d.instancePath, d.keyword)
 }
 
-var knownContractDrift = []contractDrift{
-	{
-		method:       http.MethodGet,
-		path:         "/api/v1/movies/{id}",
-		status:       http.StatusOK,
-		instancePath: "origin_country",
-		keyword:      "type",
-		reason: "THE CONTRACT SAYS `type: array` AND ITS DESCRIPTION SAYS THE VALUE IS NORMALLY " +
-			"`[]`; THE SERVICE SENDS `null`. internal/api/v1.MovieDetail.OriginCountry is a nil " +
-			"[]string that the handler never populates and never normalises, so encoding/json " +
-			"writes null. Fix either side: declare `type: [array, \"null\"]` in " +
-			"MovieDetail.origin_country, or assign []string{} in HandleGetMovie. Not fixed in " +
-			"this cycle because neither file may be edited here.",
-	},
-}
+// knownContractDrift records the places where this repository's contract and its running
+// service provably disagree.
+//
+// WHY a pinned table rather than a failing assertion: a real disagreement should be neither
+// hidden nor allowed to block unrelated work, so it is recorded with its exact location and the
+// ways it could be resolved. The pin is checked in *both* directions - an unpinned violation
+// fails the test, and a pin that stops being observed also fails it - so a finding cannot rot
+// into a stale excuse.
+//
+// Currently empty: the one entry ever recorded here, origin_country being sent as null where the
+// contract declares an array, has been fixed at the source (the handler now selects, parses and
+// normalises the column), and the check now enforces that schema directly.
+var knownContractDrift = []contractDrift{}
 
 // TestEveryLiveResponseMatchesTheContract is SC-005.
 //
