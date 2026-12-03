@@ -9,32 +9,32 @@ import (
 
 // ProviderState represents the operational state of a metadata provider.
 type ProviderState struct {
-	ProviderName      string    `json:"provider_name"`
-	State             string    `json:"state"` // healthy, cooling_down, testing, auth_failed
-	CooldownUntil     time.Time `json:"cooldown_until"`
-	ConsecutiveFailures int      `json:"consecutive_failures"`
-	LastErrorCode     *int      `json:"last_error_code,omitempty"`
-	LastErrorMessage  string    `json:"last_error_message,omitempty"`
-	LastSuccessAt     *time.Time `json:"last_success_at,omitempty"`
-	LastFailureAt     *time.Time `json:"last_failure_at,omitempty"`
-	AdminNotifiedAt   *time.Time `json:"admin_notified_at,omitempty"`
-	RetryCount        int       `json:"retry_count"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ProviderName        string     `json:"provider_name"`
+	State               string     `json:"state"` // healthy, cooling_down, testing, auth_failed
+	CooldownUntil       time.Time  `json:"cooldown_until"`
+	ConsecutiveFailures int        `json:"consecutive_failures"`
+	LastErrorCode       *int       `json:"last_error_code,omitempty"`
+	LastErrorMessage    string     `json:"last_error_message,omitempty"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastFailureAt       *time.Time `json:"last_failure_at,omitempty"`
+	AdminNotifiedAt     *time.Time `json:"admin_notified_at,omitempty"`
+	RetryCount          int        `json:"retry_count"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 // ProviderEvent represents an audit log entry for provider state changes.
 type ProviderEvent struct {
-	ID             int64     `json:"id"`
-	ProviderName   string    `json:"provider_name"`
-	EventType      string    `json:"event_type"` // state_transition, cooldown_start, cooldown_end, test_call, test_success, test_failure, admin_notified
-	OldState       *string   `json:"old_state,omitempty"`
-	NewState       *string   `json:"new_state,omitempty"`
-	ErrorCode      *int      `json:"error_code,omitempty"`
-	ErrorMessage   string    `json:"error_message,omitempty"`
-	CooldownSeconds *int     `json:"cooldown_seconds,omitempty"`
-	RetryCount     *int      `json:"retry_count,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID              int64     `json:"id"`
+	ProviderName    string    `json:"provider_name"`
+	EventType       string    `json:"event_type"` // state_transition, cooldown_start, cooldown_end, test_call, test_success, test_failure, admin_notified
+	OldState        *string   `json:"old_state,omitempty"`
+	NewState        *string   `json:"new_state,omitempty"`
+	ErrorCode       *int      `json:"error_code,omitempty"`
+	ErrorMessage    string    `json:"error_message,omitempty"`
+	CooldownSeconds *int      `json:"cooldown_seconds,omitempty"`
+	RetryCount      *int      `json:"retry_count,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // ProviderStateManager manages provider cooldown and retry state.
@@ -49,13 +49,13 @@ func NewProviderStateManager(database *sql.DB) *ProviderStateManager {
 
 // ProviderStateConstants defines cooldown defaults and limits.
 var ProviderStateConstants = map[string]int{
-	"tmdb":     1,   // seconds
-	"omdb":     1,
-	"fanarttv": 1,
-	"watchmode":1,
-	"trakt":    1,
-	"simkl":    1,
-	"llm":      5,   // FCM Router rate limit
+	"tmdb":      1, // seconds
+	"omdb":      1,
+	"fanarttv":  1,
+	"watchmode": 1,
+	"trakt":     1,
+	"simkl":     1,
+	"llm":       5, // FCM Router rate limit
 }
 
 // MaxCooldownSeconds is the maximum cooldown cap (5 minutes).
@@ -63,21 +63,21 @@ const MaxCooldownSeconds = 300
 
 // ProviderState constants.
 const (
-	ProviderStateHealthy      = "healthy"
-	ProviderStateCoolingDown  = "cooling_down"
-	ProviderStateTesting      = "testing"
-	ProviderStateAuthFailed   = "auth_failed"
+	ProviderStateHealthy     = "healthy"
+	ProviderStateCoolingDown = "cooling_down"
+	ProviderStateTesting     = "testing"
+	ProviderStateAuthFailed  = "auth_failed"
 )
 
 // ProviderEventType constants.
 const (
-	EventStateTransition    = "state_transition"
-	EventCooldownStart      = "cooldown_start"
-	EventCooldownEnd        = "cooldown_end"
-	EventTestCall           = "test_call"
-	EventTestSuccess        = "test_success"
-	EventTestFailure        = "test_failure"
-	EventAdminNotified      = "admin_notified"
+	EventStateTransition = "state_transition"
+	EventCooldownStart   = "cooldown_start"
+	EventCooldownEnd     = "cooldown_end"
+	EventTestCall        = "test_call"
+	EventTestSuccess     = "test_success"
+	EventTestFailure     = "test_failure"
+	EventAdminNotified   = "admin_notified"
 )
 
 // MaxTestRetries is the maximum number of test call retries before extending cooldown.
@@ -85,13 +85,13 @@ const MaxTestRetries = 3
 
 // ProviderEndpointTestConfig defines the test endpoint for each provider.
 var ProviderEndpointTestConfig = map[string]string{
-	"tmdb":     "/3/movie/550",           // Fight Club details
-	"omdb":     "/?apikey=TEST&i=tt0110912", // Pulp Fiction
-	"fanarttv": "/movie/550/logo",
+	"tmdb":      "/3/movie/550",              // Fight Club details
+	"omdb":      "/?apikey=TEST&i=tt0110912", // Pulp Fiction
+	"fanarttv":  "/movie/550/logo",
 	"watchmode": "/title/tt0110912/details",
-	"trakt":    "/movies/tt0110912/summary",
-	"simkl":    "/search/movie/tt0110912",
-	"llm":      "/v1/chat/completions",
+	"trakt":     "/movies/tt0110912/summary",
+	"simkl":     "/search/movie/tt0110912",
+	"llm":       "/v1/chat/completions",
 }
 
 // Ensure tables exist.
@@ -161,13 +161,13 @@ func (psm *ProviderStateManager) GetProviderState(providerName string) (*Provide
 		// Create default healthy state
 		now := time.Now().UTC()
 		ps = ProviderState{
-			ProviderName:      providerName,
-			State:             ProviderStateHealthy,
-			CooldownUntil:     now,
+			ProviderName:        providerName,
+			State:               ProviderStateHealthy,
+			CooldownUntil:       now,
 			ConsecutiveFailures: 0,
-			RetryCount:        0,
-			CreatedAt:         now,
-			UpdatedAt:         now,
+			RetryCount:          0,
+			CreatedAt:           now,
+			UpdatedAt:           now,
 		}
 		if err := psm.InsertProviderState(&ps); err != nil {
 			return nil, fmt.Errorf("insert provider state: %w", err)
@@ -267,10 +267,23 @@ func (psm *ProviderStateManager) IsProviderReady(providerName string) (bool, err
 	if err != nil {
 		return false, err
 	}
+	now := time.Now().UTC()
+
+	// Auto-reset auth_failed after cooldown expires (24 hours)
+	if ps.State == ProviderStateAuthFailed && now.After(ps.CooldownUntil) {
+		ps.State = ProviderStateCoolingDown
+		ps.ConsecutiveFailures = 0
+		ps.RetryCount = 0
+		if err := psm.UpdateProviderState(ps); err != nil {
+			slog.Warn("failed to auto-reset auth_failed provider", "provider", providerName, "error", err)
+		}
+		return true, nil
+	}
+
 	if ps.State == ProviderStateAuthFailed {
 		return false, nil
 	}
-	if ps.State == ProviderStateCoolingDown && time.Now().Before(ps.CooldownUntil) {
+	if ps.State == ProviderStateCoolingDown && now.Before(ps.CooldownUntil) {
 		return false, nil
 	}
 	return true, nil
@@ -451,11 +464,8 @@ func (psm *ProviderStateManager) notifyAdminIfNeeded(providerName string, ps *Pr
 
 // Helper methods for NULL-safe conversions
 
-func (ps *ProviderState) lastErrorCodeString() string {
-	if ps.LastErrorCode == nil {
-		return ""
-	}
-	return fmt.Sprintf("%d", *ps.LastErrorCode)
+func (ps *ProviderState) lastErrorCodeString() *int {
+	return ps.LastErrorCode
 }
 
 func (ps *ProviderState) lastSuccessAtString() string {
@@ -491,4 +501,59 @@ func ptrToInt(i *int) int {
 		return 0
 	}
 	return *i
+}
+
+// GetAllProviderStates returns all provider states.
+func (psm *ProviderStateManager) GetAllProviderStates() ([]*ProviderState, error) {
+	rows, err := psm.database.Query(`
+		SELECT provider_name, state, cooldown_until, consecutive_failures,
+			last_error_code, last_error_message, last_success_at, last_failure_at,
+			admin_notified_at, retry_count, created_at, updated_at
+		FROM provider_state ORDER BY provider_name`)
+	if err != nil {
+		return nil, fmt.Errorf("query all provider states: %w", err)
+	}
+	defer rows.Close()
+
+	var states []*ProviderState
+	for rows.Next() {
+		var ps ProviderState
+		var cooldownUntil, createdAt, updatedAt string
+		var lastErrorCode, lastErrorMessage sql.NullString
+		var lastSuccessAtNull, lastFailureAtNull, adminNotifiedAtNull sql.NullString
+
+		err := rows.Scan(
+			&ps.ProviderName, &ps.State, &cooldownUntil, &ps.ConsecutiveFailures,
+			&lastErrorCode, &lastErrorMessage, &lastSuccessAtNull, &lastFailureAtNull,
+			&adminNotifiedAtNull, &ps.RetryCount, &createdAt, &updatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan provider state: %w", err)
+		}
+
+		ps.CooldownUntil, _ = time.Parse(time.RFC3339, cooldownUntil)
+		ps.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		ps.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAt)
+		if lastErrorCode.Valid {
+			var code int
+			fmt.Sscanf(lastErrorCode.String, "%d", &code)
+			ps.LastErrorCode = &code
+		}
+		ps.LastErrorMessage = lastErrorMessage.String
+		if lastSuccessAtNull.Valid {
+			t, _ := time.Parse(time.RFC3339, lastSuccessAtNull.String)
+			ps.LastSuccessAt = &t
+		}
+		if lastFailureAtNull.Valid {
+			t, _ := time.Parse(time.RFC3339, lastFailureAtNull.String)
+			ps.LastFailureAt = &t
+		}
+		if adminNotifiedAtNull.Valid {
+			t, _ := time.Parse(time.RFC3339, adminNotifiedAtNull.String)
+			ps.AdminNotifiedAt = &t
+		}
+		states = append(states, &ps)
+	}
+
+	return states, nil
 }

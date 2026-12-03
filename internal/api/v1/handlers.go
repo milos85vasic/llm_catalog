@@ -6,8 +6,11 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"llm-catalog/internal/db"
 )
 
 // MovieListItem represents a movie in list responses.
@@ -25,6 +28,19 @@ type MovieListItem struct {
 	ScoreRottenTomatoes int     `json:"score_rotten_tomatoes"`
 	ScoreMetacritic     int     `json:"score_metacritic"`
 	EnrichmentStatus    string  `json:"enrichment_status"`
+}
+
+// ProviderStateInfo represents provider status for admin monitoring.
+type ProviderStateInfo struct {
+	ProviderName   string  `json:"provider_name"`
+	State          string  `json:"state"`
+	CooldownUntil  string  `json:"cooldown_until"`
+	ConsecutiveFailures int   `json:"consecutive_failures"`
+	LastErrorCode  *int    `json:"last_error_code,omitempty"`
+	LastErrorMessage string `json:"last_error_message,omitempty"`
+	LastSuccessAt  *string `json:"last_success_at,omitempty"`
+	LastFailureAt  *string `json:"last_failure_at,omitempty"`
+	RetryCount     int     `json:"retry_count"`
 }
 
 // VersionInfo represents a version in responses.
@@ -627,3 +643,43 @@ func HandleStats(database *sql.DB) gin.HandlerFunc {
 		c.JSON(http.StatusOK, stats)
 	}
 }
+
+// HandleProviderStates returns provider status for admin monitoring.
+func HandleProviderStates(database *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		psm := db.NewProviderStateManager(database)
+		states, err := psm.GetAllProviderStates()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		var items []ProviderStateInfo
+		for _, ps := range states {
+			var lastSuccessAt, lastFailureAt *string
+			if ps.LastSuccessAt != nil {
+				s := ps.LastSuccessAt.Format(time.RFC3339)
+				lastSuccessAt = &s
+			}
+			if ps.LastFailureAt != nil {
+				s := ps.LastFailureAt.Format(time.RFC3339)
+				lastFailureAt = &s
+			}
+
+			items = append(items, ProviderStateInfo{
+				ProviderName:        ps.ProviderName,
+				State:               ps.State,
+				CooldownUntil:       ps.CooldownUntil.Format(time.RFC3339),
+				ConsecutiveFailures: ps.ConsecutiveFailures,
+				LastErrorCode:       ps.LastErrorCode,
+				LastErrorMessage:    ps.LastErrorMessage,
+				LastSuccessAt:       lastSuccessAt,
+				LastFailureAt:       lastFailureAt,
+				RetryCount:          ps.RetryCount,
+			})
+		}
+
+		c.JSON(http.StatusOK, items)
+	}
+}
+

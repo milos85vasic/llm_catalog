@@ -201,7 +201,41 @@ CREATE INDEX IF NOT EXISTS idx_assets_version ON assets(version_id);
 CREATE INDEX IF NOT EXISTS idx_scan_state_file ON scan_state(file_path);
 CREATE INDEX IF NOT EXISTS idx_scan_logs_endpoint ON scan_logs(endpoint_id);
 CREATE INDEX IF NOT EXISTS idx_video_streams_version ON video_streams(version_id);
+CREATE INDEX IF NOT EXISTS idx_video_streams_version ON video_streams(version_id);
 CREATE INDEX IF NOT EXISTS idx_video_streams_type ON video_streams(stream_type);
+
+CREATE TABLE IF NOT EXISTS provider_state (
+    provider_name TEXT PRIMARY KEY,
+    state TEXT NOT NULL DEFAULT 'healthy',
+    cooldown_until TEXT NOT NULL,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_error_code INTEGER,
+    last_error_message TEXT,
+    last_success_at TEXT,
+    last_failure_at TEXT,
+    admin_notified_at TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_name TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    old_state TEXT,
+    new_state TEXT,
+    error_code INTEGER,
+    error_message TEXT,
+    cooldown_seconds INTEGER,
+    retry_count INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_state_cooldown ON provider_state(cooldown_until);
+CREATE INDEX IF NOT EXISTS idx_provider_state_state ON provider_state(state);
+CREATE INDEX IF NOT EXISTS idx_provider_events_provider ON provider_events(provider_name, created_at);
+CREATE INDEX IF NOT EXISTS idx_provider_events_type ON provider_events(event_type);
 `
 
 // now returns the current UTC time formatted for SQLite storage.

@@ -52,7 +52,10 @@ func main() {
 		v1group.GET("/versions/:id", v1.HandleGetVersion(database))
 		v1group.GET("/versions/:id/streams", v1.HandleGetVersionStreams(database))
 		v1group.GET("/search", v1.HandleSearchMovies(database))
-		v1group.GET("/stats", v1.HandleStats(database))
+	v1group.GET("/stats", v1.HandleStats(database))
+
+		// Provider state monitoring endpoints
+		v1group.GET("/provider-states", v1.HandleProviderStates(database))
 
 		// Cover artwork endpoints
 		v1group.GET("/covers/:movie_id", v1.HandleCover(database))
