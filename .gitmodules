@@ -1,6 +1,6 @@
 [submodule "submodules/constitution"]
 	path = submodules/constitution
-	url = /home/milosvasic/Projects/constitution
+	url = ssh://git@codeberg.org/HelixDevelopment/constitution.git
 [submodule "submodules/simkl-service"]
 	path = submodules/simkl-service
-	url = /mnt/DATA1TB/projects/simkl-service
+	url = git@github.com:milos85vasic/simkl-service.git
