@@ -364,3 +364,54 @@ Deliberate decision: **no automatic deletion.** With one row and an unknown caus
 rows for files that temporarily fail to list would destroy legitimate catalogue data on a
 transient SMB error. The safe next step is to record listing failures and reconcile only
 against a confirmed-empty directory listing, not against absence.
+
+---
+
+## Correction: the "vanished file" finding was wrong (root-caused properly)
+
+An earlier entry in this log recorded that `movie_versions` id 3420 (Tekken, movie 2406)
+pointed at a file the scan no longer enumerated, and guessed it was "either removed from the
+share, or its directory intermittently fails to list". Both guesses were wrong. Investigating
+properly (systematic debugging, evidence before conclusions) showed:
+
+**Evidence 1 — the file is there.** Listing the share directly with the catalogue's own SMB
+client:
+
+```
+[synology-home] "Филмови/Страни/Tekken" -> 3 entries
+   false  8293875052  Tekken.2010.1080p.BluRay.x264.Rus.Eng.mkv
+   true            0  [Aniplague] Tekken Bloodline
+   false 12484007621  Теккен Кровная месть (2011).mkv
+```
+
+So the file exists (8.29 GB) and the directory lists fine. "Vanished" and "unlistable" were
+both disproven.
+
+**Evidence 2 — the skip happens at the dedupe gate, not scan_state.** `processVideoFile`
+skips a file when `CountByFingerprint` > 0 and processing is `complete`. That check reads the
+fingerprint stored on the **version row**, not `scan_state`. Row 3420 has a 64-char
+fingerprint and `processing_status = complete`, and `scan_state` count is 0 — so deleting the
+`scan_state` row could never force a reprocess, and the single "version with no scan_state
+row" was an artefact of my own deletion, not a data-quality defect.
+
+**Evidence 3 — why it looked invisible.** The skip was logged at `Debug`, and the scan summary
+counted only processed, disc-internal and unidentified files. An 874-file scan reporting
+`processed=874` while silently skipping 866 of them gives an operator no way to account for a
+specific file.
+
+### Root cause of the confusion, and the fix
+The scan could not account for files it skipped as unchanged. Fixed at that cause: unchanged
+skips are now counted separately and reported in the summary at INFO.
+
+```
+INFO scan complete processed=874 skipped_disc_internal=4 skipped_unidentified=4 skipped_unchanged=866
+```
+
+874 = 866 + 4 + 4. Every file is now accounted for, and a correctly skipped file can no longer
+be mistaken for a missing one. `skipCounts()` keeps its existing two-value meaning (refusals);
+`unchangedCount()` is separate, because "not refused" and "refused" are different outcomes.
+Regression test: `internal/scanner/skip_ledger_test.go`.
+
+No automatic deletion was added, and none is needed: there was no stale row. The earlier
+recommendation to reconcile against confirmed-empty directory listings was based on the wrong
+cause and is withdrawn.

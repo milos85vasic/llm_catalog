@@ -533,11 +533,11 @@ so disc chunks and unidentifiable files are observable instead of silently catal
 
 ## Open findings (recorded, deliberately not fixed)
 
-- [ ] Vanished-file reconciliation. `movie_versions` can outlive the file it points at: after
-      `scan_state` for a path is removed, `rescan` never re-enumerates it and the version row
-      survives. Measured: 1 row (movie 2406, Tekken). No automatic deletion is right until
-      listing failures are distinguished from genuine removal — a transient SMB error must not
-      destroy catalogue rows.
+- [x] ~~Vanished-file reconciliation~~ — WITHDRAWN, the premise was false. The file is
+      present on the share (8.29 GB) and lists correctly; the skip came from the
+      fingerprint-dedupe gate, not from a missing file. The real defect was that unchanged
+      skips were logged at Debug and omitted from the summary, so a correctly skipped file
+      looked like a vanished one. Fixed: `skipped_unchanged` is now counted and reported.
 - [ ] Simkl live completion (deferred by operator): needs a real Simkl application key.
       Everything except `api.simkl.com` itself is now exercised against
       `submodules/simkl-service`.

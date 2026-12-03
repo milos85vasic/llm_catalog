@@ -250,12 +250,15 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 	}
 
 	discSkipped, unidentifiedSkipped := s.skipCounts()
+	unchangedSkipped := s.unchangedCount()
 	if ctx.Err() != nil {
 		slog.Warn("scan interrupted", "processed", s.processedCount(),
-			"skipped_disc_internal", discSkipped, "skipped_unidentified", unidentifiedSkipped)
+			"skipped_disc_internal", discSkipped, "skipped_unidentified", unidentifiedSkipped,
+			"skipped_unchanged", unchangedSkipped)
 	} else {
 		slog.Info("scan complete", "processed", s.processedCount(),
-			"skipped_disc_internal", discSkipped, "skipped_unidentified", unidentifiedSkipped)
+			"skipped_disc_internal", discSkipped, "skipped_unidentified", unidentifiedSkipped,
+			"skipped_unchanged", unchangedSkipped)
 	}
 	return firstErr
 }
@@ -550,6 +553,13 @@ const (
 	// skipUnidentified marks a file whose identification is unusable: a numeric
 	// or empty title, or a year nothing could corroborate.
 	skipUnidentified skipKind = "unidentified"
+	// skipUnchanged marks a file that is already catalogued with an identical fingerprint.
+	//
+	// It is not a refusal: the file is in the catalogue and simply needs no work. It is
+	// counted anyway because a scan that reports only what it processed and refused leaves
+	// an operator unable to account for every file - which is how a correctly skipped file
+	// reads as a mystery.
+	skipUnchanged skipKind = "unchanged"
 )
 
 // skipLedger counts refused files per reason and remembers which disc
@@ -598,11 +608,39 @@ func (s *Scanner) recordSkip(kind skipKind, path, detail string) {
 	}
 }
 
+// recordUnchanged counts a file skipped because it is already catalogued unchanged.
+//
+// Deliberately not routed through recordSkip: that logs at Warn for refused files, and
+// hundreds of unchanged files per scan is normal, not a warning.
+func (s *Scanner) recordUnchanged(path string) {
+	s.skips.mu.Lock()
+	if s.skips.counts == nil {
+		s.skips.counts = make(map[skipKind]int, 3)
+	}
+	s.skips.counts[skipUnchanged]++
+	total := s.skips.counts[skipUnchanged]
+	s.skips.mu.Unlock()
+
+	slog.Debug("file already catalogued unchanged, skipping", "path", path, "skipped_so_far", total)
+}
+
 // skipCounts reports how many files this run refused, by reason.
+//
+// Unchanged files are deliberately not part of this: they were not refused, and mixing the
+// two would change the meaning of an existing, relied-upon signal. See unchangedCount.
 func (s *Scanner) skipCounts() (discInternal, unidentified int) {
 	s.skips.mu.Lock()
 	defer s.skips.mu.Unlock()
 	return s.skips.counts[skipDiscInternal], s.skips.counts[skipUnidentified]
+}
+
+// unchangedCount reports how many files were already catalogued with an identical
+// fingerprint. It answers "where did the rest of my files go?" without pretending they were
+// refused.
+func (s *Scanner) unchangedCount() int {
+	s.skips.mu.Lock()
+	defer s.skips.mu.Unlock()
+	return s.skips.counts[skipUnchanged]
 }
 
 // discStructureDirs are the directory names a Blu-ray or DVD rip uses for its
@@ -780,7 +818,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 			// Check if processing is complete — if not, re-process even if fingerprint unchanged
 			processingStatus, err := db.GetProcessingStatus(s.database, filePath)
 			if err == nil && processingStatus == "complete" {
-				slog.Debug("file unchanged and processing complete, skipping", "path", filePath)
+				s.recordUnchanged(filePath)
 				return nil
 			}
 			slog.Debug("file unchanged but processing incomplete, re-processing", "path", filePath, "status", processingStatus)
@@ -795,7 +833,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	if count > 0 {
 		processingStatus, err := db.GetProcessingStatusByFingerprint(s.database, fingerprint)
 		if err == nil && processingStatus == "complete" {
-			slog.Debug("fingerprint already catalogued with complete processing, skipping", "path", filePath)
+			s.recordUnchanged(filePath)
 			return nil
 		}
 		slog.Debug("fingerprint exists but processing incomplete, re-processing", "path", filePath, "status", processingStatus)
