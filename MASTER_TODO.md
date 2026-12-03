@@ -356,6 +356,34 @@ with a single recorded failure each (contained, not thrashing).
   not running on this host; it stays in cooldown. DeepSeek is unaffected.
 - Phase 2 clients do not exist. FTP/NFS/HTTPS/WebDAV endpoints are future work.
 
+## Independent review cycle — findings and disposition
+
+A fresh-eyes review of the whole codebase produced 17 numbered findings. All
+critical/high items are now fixed and verified; the review also confirmed several
+suspicious-looking areas were actually correct (worker-pool lifecycle, ServeMedia
+traversal safety, `DeleteOrphanMovies`, `describeAsset` guards, schema idempotency,
+and the LLM retry request reuse).
+
+| # | Finding | Disposition |
+|---|---|---|
+| 1 | Poster URL double-prefixed (cover art broken catalogue-wide) | **Fixed** — `posterURL` idempotent; verified live: 0 failures, 40/40 covers |
+| 2 | `enrichWithTMDB` result shadowed (`:=`), discarding TMDB data on every fallback | **Fixed** |
+| 3 | Provider-state read-modify-write unserialised (counters/cooldown corrupted) | **Fixed** — mutex + `MutateProviderState`; 24×8 concurrency test |
+| 4 | `opencvCrossCheck` probes a share-relative path (always fails) | **Fixed** — removed dead probe (agent) |
+| 5 | ffmpeg without context (worker hangs on a stalled share) | **Fixed** — `CommandContext` + 5min/1min bounds |
+| 6 | `cmd/api` DSN missing `busy_timeout` (reads 500 during a scan) | **Fixed** |
+| 7 | `/artwork` served arbitrary DB paths (`c.File`) | **Fixed** — `resolveLocalAsset` confines to assets root |
+| 8 | Unvalidated `?size=` width + unbounded resize cache | **Fixed** — clamp 16..2000, timeout, capped cache |
+| 9 | `ReleaseDate[:4]` panics a worker goroutine | **Fixed** — length-guarded |
+| 10 | No `UNIQUE(file_path)` on versions (duplicate rows on re-tag) | Documented — not applied (needs a data migration plan) |
+| 11 | `total_versions` incremented on upsert, contradicting the derived rule | **Fixed** — increment removed |
+| 12 | Duplicated cooldown logic between `db` and `llm` | Documented — `llm` copy is the one reached |
+| 13 | `1 << (n-1)` backoff overflow at n ≥ 64 | **Fixed** — exponent capped |
+| 14 | `validateMovie` demands a literal TMDB image host | Superseded by tiered acceptance |
+| 15 | Rate limiter unlocks around `Sleep` (bursts) | Open |
+| 16 | v1 handlers miss `rows.Err()` after iteration | Open |
+| 17 | `gin.H{"error": err.Error()}` leaks SQL text | Open |
+
 ## Decisions made autonomously
 
 - Scan depth: analyse **every** video (operator decision). The previous 500 MB
