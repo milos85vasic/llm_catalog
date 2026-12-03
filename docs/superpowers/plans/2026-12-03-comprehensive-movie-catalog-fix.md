@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Root paths: `smb://nas-a.example/<share>/<movies-dir>` + `smb://nas-b.example/<share>/<movies-dir>` (Cyrillic)
-- Credentials: `reader` / `<REDACTED_SMB_PASSWORD>` (read-only)
+- Credentials: a per-endpoint read-only account, supplied in configuration
 - All Go code; bash wrapper `catalog-scan`
 - SQLite with WAL mode, single writer
 - Locally generated assets under `assets/` (git-ignored) with naming `cover_{movie_id}.jpg`

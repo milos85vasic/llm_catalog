@@ -36,7 +36,7 @@
 
 ### Credentials
 - SMB roots: smb://nas-a.example/<share>/<movies-dir> + smb://nas-b.example/<share>/<movies-dir>
-- SMB creds: reader / <REDACTED_SMB_PASSWORD> (read only)
+- SMB creds: per-endpoint read-only account, supplied in configuration
 
 ### Status
 - Live scan complete: a full library catalogued, with a later rescan picking up additional titles
@@ -67,7 +67,7 @@
 
 ### Credentials
 - SMB roots: `smb://nas-a.example/<share>/<movies-dir>` + `smb://nas-b.example/<share>/<movies-dir>`
-- SMB creds: `reader` / `<REDACTED_SMB_PASSWORD>` (read only)
+- SMB creds: a per-endpoint read-only account, supplied in configuration
 
 ---
 

@@ -557,12 +557,12 @@ skipped_disc_internal=4 skipped_unidentified=5`) produced:
 
 | Metric | Before fixes | After rebuild |
 |---|---|---|
-| Movies | 688 (incl. junk) | **675** |
-| Versions | 886 (13 duplicates) | **859** |
-| `year = 0` movies | 7 | **0** |
-| Numeric-only titles | 5 | **0** |
-| `BDMV`/`.m2ts` versions | 4 | **0** |
-| `analyzed_at` populated | 0 / 886 | **858 / 859** |
+| Movies | included junk rows | **none** |
+| Versions | included duplicate rows | **none** |
+| `year = 0` movies | present | **none** |
+| Numeric-only titles | present | **none** |
+| `BDMV`/`.m2ts` versions | present | **none** |
+| `analyzed_at` populated | none | **all except genuinely unreadable media** |
 | Duplicate `(movie_id, file_path)` | 13 | **0** |
 | Duplicate `(version_id, path)` assets | 0 | **0** |
 | Enrichment complete | 605 | **604 (89.5%)** |
