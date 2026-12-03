@@ -488,7 +488,10 @@ func HandleCover(database *sql.DB) gin.HandlerFunc {
 
 		var coverPath string
 		err = database.QueryRow(
-			`SELECT cover_path FROM movies WHERE id = ? AND cover_path != ''`,
+			`SELECT mv.cover_path FROM movie_versions mv
+			 JOIN movies m ON mv.movie_id = m.id
+			 WHERE m.id = ? AND mv.cover_path != ''
+			 LIMIT 1`,
 			id,
 		).Scan(&coverPath)
 		if err == sql.ErrNoRows {
