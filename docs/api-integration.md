@@ -2,13 +2,13 @@
 
 ## Overview
 
-The movie catalog uses multiple external APIs for metadata enrichment, artwork acquisition, and streaming availability. All APIs support multi-key rotation for failover and rate-limit handling.
+The movie catalog uses multiple external APIs for metadata enrichment, artwork acquisition, and streaming availability. Providers are health-tracked in the `provider_state` table and audited in `provider_events`; a provider in cooldown or `auth_failed` is skipped rather than retried.
 
 ## Supported Providers
 
 ### 1. TMDB (The Movie Database) — Primary Metadata Source
 
-**Purpose:** Canonical movie titles, posters, backdrops, cast, crew, genres, keywords, ratings, release dates, certifications, watch providers
+**Purpose:** Canonical movie titles, posters, backdrops, cast, crew, genres, keywords, ratings
 
 **API:** https://developer.themoviedb.org/docs
 
@@ -27,16 +27,16 @@ tmdb:
 **Free Tier:** Unlimited requests (~40 req/10s)
 **Authentication:** API Key or Bearer Token
 
-**Endpoints Used:**
-- `/3/search/movie` — Search by title + year
-- `/3/movie/{id}` — Full movie details
-- `/3/movie/{id}/credits` — Cast and crew
-- `/3/movie/{id}/images` — Posters, backdrops, logos
-- `/3/movie/{id}/alternative_titles` — Translations
-- `/3/movie/{id}/watch/providers` — Streaming availability by country
-- `/3/movie/{id}/release_dates` — Certifications
+**Endpoints Used** (these are the four actually called plus search):
+- `/search/movie` — Search by title + year
+- `/movie/{id}` — Full movie details
+- `/movie/{id}/credits` — Cast and crew
+- `/movie/{id}/alternative_titles` — Translations
+- `/movie/{id}/images` — Posters, backdrops, logos
 
-### 2. OMDB — Secondary Metadata Source
+There are no client methods for TMDB `watch/providers` or `release_dates`; streaming availability comes from Watchmode.
+
+### 2. OMDB — Fallback Metadata Source
 
 **Purpose:** IMDb ratings, Rotten Tomatoes scores, Metacritic scores, awards, box office
 
@@ -45,8 +45,8 @@ tmdb:
 **Config:**
 ```yaml
 omdb:
-  api_keys: ["KEY1", "KEY2", "KEY3"]  # Multi-key rotation
-  api_key: "SINGLE_KEY"              # Deprecated, use api_keys
+  api_keys: ["YOUR_OMDB_KEY_1", "YOUR_OMDB_KEY_2"]  # multi-key rotation
+  api_key: "YOUR_OMDB_KEY"                          # deprecated, used only when api_keys is empty
   base_url: "https://www.omdbapi.com/"
   timeout_seconds: 15
   rate_limit_per_second: 1
@@ -55,7 +55,7 @@ omdb:
 **Free Tier:** 1,000 requests/day
 **Authentication:** API Key
 
-**Multi-Key Rotation:** Automatically rotates keys on 401/403/rate-limit errors
+**Multi-Key Rotation:** OMDB is the only provider that accepts multiple keys. A client holds `api_keys` and rotates the index on every attempt; a lookup makes at most `len(api_keys)` attempts and rotates on 401/403/rate-limit errors.
 
 **Endpoints Used:**
 - `?apikey=KEY&t=TITLE&y=YEAR&plot=full` — Search by title
@@ -63,7 +63,7 @@ omdb:
 
 ### 3. Fanart.tv — High-Quality Artwork
 
-**Purpose:** HD logos, clearart, discart, banners, thumbs
+**Purpose:** HD logos, clearart, discart
 
 **API:** https://webservice.fanart.tv/v3
 
@@ -79,6 +79,8 @@ fanart_tv:
 **Free Tier:** Personal use (generous)
 **Authentication:** API Key
 
+**Behavior:** runs only after a validated TMDB result, only when `api_key` is non-empty, and only for movies with a `tmdb_id`. Banners and thumbs are not fetched.
+
 **Endpoints Used:**
 - `/movies/{tmdb_id}` — All artwork for movie
 
@@ -91,7 +93,7 @@ fanart_tv:
 **Config:**
 ```yaml
 watchmode:
-  api_key: "YOUR_WATCHMODE_API_KEY"
+  api_key: "YOUR_WATCHMODE_API_KEY"   # single key only
   base_url: "https://api.watchmode.com"
   timeout_seconds: 15
   rate_limit_per_second: 1
@@ -100,12 +102,14 @@ watchmode:
 **Free Tier:** 2,500 credits/month
 **Authentication:** API Key
 
+**Behavior:** merged onto a validated TMDB result — fills streaming providers, and fills release date / runtime / rating only where those fields are still empty.
+
 **Endpoints Used:**
-- `/title/search?tmdb_id={id}` — Streaming sources by TMDB ID
+- `/title/{tmdb_id}/details` — Streaming sources by TMDB ID (via `SearchByTMDBID`)
 
 ### 5. Trakt.tv — Movie Metadata & Ratings
 
-**Purpose:** Community ratings, watch tracking, alternative titles
+**Purpose:** Community ratings, plot, genres, cast
 
 **API:** https://trakt.docs.apiary.io/
 
@@ -122,22 +126,24 @@ trakt:
 **Free Tier:** 200-1,000 requests/hour
 **Authentication:** Client ID
 
+**Behavior:** merged onto a validated TMDB result. A longer Trakt plot replaces the TMDB one; genres and cast fill only when empty.
+
 **Endpoints Used:**
-- `/movies/{trakt_id}` — Movie details
+- `/movies/{id}` — Movie details by Trakt ID
 - `/movies/{slug}` — Movie details by slug
 
 ### 6. Simkl — Multi-Media Tracking
 
-**Purpose:** Alternative metadata source, ratings, tracking
+**Purpose:** Alternative metadata source, ratings
 
-**API:** https://api.simkl.org/
+**API:** https://api.simkl.com/
 
 **Config:**
 ```yaml
 simkl:
   client_id: "YOUR_SIMKL_CLIENT_ID"
   client_secret: "YOUR_SIMKL_CLIENT_SECRET"
-  base_url: "https://api.simkl.org"
+  base_url: "https://api.simkl.com"
   timeout_seconds: 15
   rate_limit_per_second: 1
 ```
@@ -145,26 +151,60 @@ simkl:
 **Free Tier:** Generous non-commercial
 **Authentication:** Client ID + Client Secret
 
+**Behavior:** merged onto a validated TMDB result, filling rating, plot, genres and cast only where empty.
+
 **Endpoints Used:**
 - `/search/movies/{tmdb_id}` — Search by TMDB ID
 
 ## Enrichment Chain
 
-The enrichment pipeline runs providers in order:
+`Enricher.Enrich` (`internal/metadata/enricher.go`) has three stages. Only stages 1→2→3 are fallbacks; Watchmode, Trakt, Simkl and Fanart.tv are additive merges performed *inside* a successful stage 1.
 
+```text
+Stage 1: TMDB search + details
+  ├─ validateMovie passes?
+  │   ├─ merge Watchmode  (streaming, release date, runtime, rating gaps)
+  │   ├─ merge Trakt.tv   (rating, longer plot, genre/cast gaps)
+  │   ├─ merge Simkl      (rating, plot, genre/cast gaps)
+  │   ├─ merge Fanart.tv  (logo, clearart, discart URLs)
+  │   └─ return movie
+  └─ fails validation or errors → Stage 2
+
+Stage 2: OMDB (by IMDb ID first, then title + year)
+  └─ validates → return movie
+
+Stage 3: LLM disambiguation
+  └─ only when parser confidence < scanner.metadata_confidence_threshold
+     and stages 1–2 both failed
+
+Fallback: fillMissingFields (TMDB details + credits) on any partial movie
 ```
-1. TMDB (primary) — Canonical metadata, posters, cast, crew
-   └─ If TMDB fails or returns incomplete data →
-2. OMDB (fallback) — IMDb/Rotten Tomatoes/Metacritic ratings
-   └─ If still incomplete →
-3. Watchmode (streaming) — Streaming providers by country
-   └─ If still incomplete →
-4. Trakt.tv (metadata) — Community ratings, alternative data
-   └─ If still incomplete →
-5. Simkl (multi-media) — Alternative metadata
-   └─ If still incomplete →
-6. LLM Disambiguation — Only for ambiguous filenames (<0.85 confidence)
-```
+
+Each provider is gated by `ProviderStateManager.IsProviderReady`, so a provider that is cooling down or `auth_failed` is skipped without an HTTP call.
+
+## Provider Health and Audit Tables
+
+Two tables back the health model, created by `db.ProviderStateManager.EnsureTables`:
+
+**`provider_state`** — one row per provider (`tmdb`, `omdb`, `fanarttv`, `watchmode`, `trakt`, `simkl`, `llm`, `deepseek`):
+
+| Column | Meaning |
+| --- | --- |
+| `provider_name` | Primary key |
+| `state` | `healthy` \| `cooling_down` \| `testing` \| `auth_failed` |
+| `cooldown_until` | Timestamp before which the provider is skipped |
+| `consecutive_failures` | Drives exponential backoff |
+| `last_error_code`, `last_error_message` | Most recent failure |
+| `last_success_at`, `last_failure_at`, `admin_notified_at` | Timestamps |
+| `retry_count` | Retry attempts recorded |
+| `total_requests`, `total_tokens`, `total_prompt_tokens`, `total_completion_tokens` | Cumulative usage |
+| `total_failures`, `total_auth_failures`, `total_rate_limits` | Cumulative failure classes |
+
+**`provider_events`** — append-only audit log with `event_type` in `state_transition`, `cooldown_start`, `cooldown_end`, `test_call`, `test_success`, `test_failure`, `admin_notified`, plus `old_state`, `new_state`, `error_code`, `error_message`, `cooldown_seconds`, `retry_count` and `created_at`.
+
+Cooldown math: `base << (consecutive_failures - 1)`, capped at 300 s. Base is 1 s for every metadata provider and `deepseek`, 5 s for `llm`. `auth_failed` auto-resets after 24 hours.
+
+Live view: `GET /api/v1/provider-states`.
 
 ## Artwork Acquisition
 
@@ -179,139 +219,152 @@ All covers are downloaded at TMDB `original` size (typically 2000x3000+ pixels) 
 - `clearart_{movie_id}.png` — Character art (transparent)
 - `discart_{movie_id}.png` — Disc art
 
+### Cover Download & Validation
+
+`assets.CoverDownloader.DownloadCover` makes up to **3 attempts** with a 1 s, 2 s, 3 s sleep between them, then validates the file:
+
+- File size >= 1024 bytes
+- First bytes are `FF D8 FF` (JPEG magic)
+
+Anything else is deleted and the download is reported as failed. There is **no** minimum pixel dimension check and no perceptual-hash dedup.
+
+An existing local cover larger than 1 KB is reused without re-downloading, which makes rescans cheap.
+
 ### Multi-Source Cover Download
 
-1. TMDB original poster
-2. Fanart.tv movie poster
-3. Web search (Bing/Google/DuckDuckGo) — fallback for missing covers
-
-### Cover Validation
-
-- Minimum dimensions: 1500px width for posters
-- Minimum file size: 10KB
-- Valid JPEG format (magic bytes check)
-- Perceptual hash dedup
+`DownloadFromMultipleSources` walks a caller-supplied list of URLs in order and returns the first that validates. It does not search the web: no Bing/Google/DuckDuckGo fallback exists.
 
 ## API Key Rotation
 
-All API clients support automatic key rotation on:
-- HTTP 401 Unauthorized
-- HTTP 403 Forbidden  
-- Rate-limit errors
-
-Configure multiple keys:
+Only OMDB rotates keys. Configure several:
 ```yaml
 omdb:
-  api_keys: ["key1", "key2", "key3"]
-watchmode:
-  api_keys: ["key1", "key2"]
+  api_keys: ["YOUR_OMDB_KEY_1", "YOUR_OMDB_KEY_2", "YOUR_OMDB_KEY_3"]
 ```
+
+Every other provider takes one credential; there is no `api_keys` list for Watchmode, Fanart.tv, TMDB, Trakt or Simkl.
 
 ## Retry Logic
 
 **SMB Dial/Mount:**
-- Retry count: 3 (configurable via `retry_count`)
-- Retry delay: 5 seconds (configurable via `retry_delay_seconds`)
+- Retry count: 3 (configurable per endpoint via `retry_count`)
+- Retry delay: 5 s fixed (configurable per endpoint via `retry_delay_seconds`)
 
 **Cover Download:**
-- Max retries: 3
-- Backoff: 1s, 2s, 3s between attempts
+- Max attempts: 3
+- Backoff: 1 s, 2 s, 3 s between attempts
 
 **API Calls:**
-- Token bucket rate limiter per provider
-- Automatic key rotation on auth failures
+- Token-bucket rate limiter per provider (`rate_limit_per_second`)
+- OMDB key rotation on auth failures
+- Provider cooldown + exponential backoff through `provider_state`
 
-## HTTP/3 REST API
+## HTTP REST API
 
 ### Server
 
 **Framework:** Gin Gonic
-**Protocol:** HTTP/3 (QUIC) with HTTP/2 fallback
-**Compression:** Brotli
-**Port:** 8080 (configurable via `CATALOG_API_ADDR`)
+**Protocol:** HTTP/2 in cleartext via `h2c` (the code comment notes that production HTTP/3 would need quic-go plus TLS)
+**Compression:** none configured
+**Port:** 8080, overridable with the `CATALOG_API_ADDR` environment variable
 
-### Endpoints
+The canonical server is `cmd/api-gin`. A second, legacy `net/http` server (`cmd/api`) exposes `/api/movies`, `/api/movies/{id}`, `/api/search`, `/api/versions/{id}`, `/api/covers/{version_id}`, `/api/thumbnails/{version_id}/{size}` and `/health` with on-demand image resizing. Both read `CATALOG_API_ADDR` and default to `:8080`, so only one can run at a time.
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/health` | Health check |
-| GET | `/api/v1/movies` | List movies (paginated) |
-| GET | `/api/v1/movies/{id}` | Get full movie details |
-| GET | `/api/v1/movies/{id}/versions` | Get all versions for a movie |
-| GET | `/api/v1/versions/{id}` | Get version details |
-| GET | `/api/v1/versions/{id}/streams` | Get video/audio/subtitle streams |
-| GET | `/api/v1/search?q=QUERY` | Search movies |
-| GET | `/api/v1/stats` | Catalogue statistics |
-| GET | `/api/v1/covers/{movie_id}` | Get cover image |
-| GET | `/api/v1/artwork/{movie_id}/{type}` | Get artwork (logo, clearart, discart) |
-| POST | `/api/v1/movies/{id}/reprocess` | Trigger re-processing of individual movie |
+### Endpoints (`cmd/api-gin`)
 
-### Response Format
+| Method | Endpoint | Query parameters | Description |
+| --- | --- | --- | --- |
+| GET | `/health` | — | `{"status":"ok"}` |
+| GET | `/api/v1/movies` | `limit` (default 50), `offset` (default 0) | Paginated movie list |
+| GET | `/api/v1/movies/{id}` | — | Full movie detail with versions |
+| GET | `/api/v1/movies/{id}/versions` | — | All versions for a movie |
+| GET | `/api/v1/versions/{id}` | — | Single version |
+| GET | `/api/v1/versions/{id}/streams` | — | Per-track rows from `video_streams` |
+| GET | `/api/v1/search` | `q` (required), `limit` (default 20) | LIKE search over title and plot |
+| GET | `/api/v1/stats` | — | Catalogue statistics |
+| GET | `/api/v1/provider-states` | — | Provider health array |
+| GET | `/api/v1/covers/{movie_id}` | — | Serves the first non-empty version cover for the movie |
+| GET | `/api/v1/artwork/{movie_id}/{type}` | — | `type` must be `logo`, `clearart` or `discart` |
+| POST | `/api/v1/movies/{id}/reprocess` | — | Reset processing/enrichment state |
 
-All endpoints return JSON with consistent structure:
-```json
-{
-  "data": { ... },
-  "count": N,
-  "limit": N,
-  "offset": N
-}
-```
+### Response Shapes
+
+There is no generic `data` envelope. Each handler returns its own keys:
+
+- List: `{"movies": [...], "count": N, "limit": N, "offset": N}`
+- Search: `{"query": "...", "movies": [...], "count": N}`
+- Movie detail: the movie object itself, including `versions: [...]`
+- Versions: `{"versions": [...], "count": N}`
+- Streams: `{"streams": [...], "count": N}`
+- Stats: a flat object with `movie_count`, `version_count`, `complete_movies`, `incomplete_movies`, `complete_versions`, `incomplete_versions`, `missing_covers`, `missing_posters`, `api_keys_configured`
+- Provider states: a JSON array of `{provider_name, state, cooldown_until, consecutive_failures, last_error_code, last_error_message, last_success_at, last_failure_at, retry_count}`
+- Errors: `{"error": "message"}` with 400/404/500
+
+`VersionInfo` fields: `id`, `movie_id`, `endpoint_id`, `directory_path`, `file_path`, `remote_url`, `quality`, `quality_label`, `quality_score`, `subtitle_languages`, `cover_path`, `thumbnail_low_path`, `thumbnail_high_path`, `frame_paths`, `video_codec`, `video_profile`, `video_bitrate`, `video_framerate`, `video_resolution`, `video_hdr`, `container_format`, `overall_bitrate`, `duration_seconds`, `fingerprint`, `processing_status`, `analyzed_at`.
+
+`StreamInfo` fields match the `video_streams` columns plus `stream_type`, excluding `tags`.
+
+`stats.api_keys_configured` is currently hardcoded to `4` rather than counted from config.
 
 ### Individual Movie Re-processing
-
-To re-process a specific movie from clean slate:
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/movies/123/reprocess
 ```
 
-This resets the enrichment status and processing status, allowing the scanner to re-process the movie on the next scan run.
+The handler sets every version of the movie to `processing_status = 'pending'` with `analyzed_at = ''`, and the movie to `enrichment_status = 'pending'` with `last_enriched_at = ''`. It returns:
+
+```json
+{
+  "movie_id": 123,
+  "status": "reprocessing_queued",
+  "versions_reset": 2,
+  "message": "Movie queued for re-processing. Run catalog-scan scan to process."
+}
+```
+
+It does **not** itself re-scan or re-analyse anything — you must run `./catalog-scan scan` afterwards.
 
 ## Validation Rules
 
-All enriched movies must pass validation before being written:
+`Enricher.validateMovie` gates the enriched movie. Every check must pass:
 
 | Field | Requirement |
-|-------|-------------|
-| canonical_title | Non-empty, >2 chars |
-| year | 1888-current_year+2 |
+| --- | --- |
+| canonical_title | Length >= 2 |
+| year | 1888 – current_year+2 |
 | tmdb_id | >0 |
-| imdb_id | Starts with "tt", >=7 chars |
-| plot | >50 characters |
-| language | ISO 639-1 (2 chars) |
-| actors | >5 characters |
-| score_imdb | 0-10 |
-| score_rotten_tomatoes | 0-100 |
+| imdb_id | Starts with `tt`, length >= 7 |
+| plot | Length >= 10 |
+| language | Exactly 2 characters |
+| actors or cast | At least one non-empty |
+| genres | At least one entry |
+| cast | At least one entry |
+| runtime | >0 |
 | poster_path | Must contain `image.tmdb.org/t/p/original` |
-| local_poster_path | File must exist |
 
-Versions must pass:
-- quality_label: Not "Unknown"
-- quality_score: >0
-- video_codec: Non-empty
-- audio_tracks: Valid JSON
-- cover_path: File must exist
+Score ranges and local file existence are not validated.
 
 ## Error Handling
 
 All API clients implement:
-1. Token bucket rate limiting
-2. Multi-key rotation on auth failures
-3. Retry with exponential backoff
-4. Graceful degradation (skip provider if unavailable)
-5. Structured error logging with context
+1. Token-bucket rate limiting
+2. OMDB multi-key rotation on auth failures
+3. Retry with fixed backoff for cover downloads
+4. Provider cooldown with exponential backoff, persisted across runs
+5. Graceful degradation (skip provider if cooling down or unavailable)
+6. Structured error logging with context
 
 ## Rate Limits
 
-| Provider | Free Tier | Rate Limit |
-|----------|-----------|------------|
-| TMDB | Unlimited | ~40 req/10s |
-| OMDB | 1,000/day | ~1 req/s |
-| Fanart.tv | Personal | ~1 req/s |
-| Watchmode | 2,500 credits/month | ~1 req/s |
-| Trakt | 200-1,000/hour | ~1 req/s |
-| Simkl | Generous | ~1 req/s |
+| Provider | Free Tier | Default rate limit |
+| --- | --- | --- |
+| TMDB | Unlimited | 4 req/s (config) |
+| OMDB | 1,000/day | 1 req/s (config) |
+| Fanart.tv | Personal | 1 req/s (config) |
+| Watchmode | 2,500 credits/month | 1 req/s (config) |
+| Trakt | 200-1,000/hour | 1 req/s (config) |
+| Simkl | Generous | 1 req/s (config) |
 
 ## Configuration Files
 
@@ -341,3 +394,11 @@ go test ./internal/analyzer/... -v
 **Fanart.tv 401:** Verify API key in `config.yaml`
 **Cover download fails:** Check network connectivity and TMDB poster path
 **API rate limited:** Reduce `rate_limit_per_second` in config
+**Everything skipped:** `GET /api/v1/provider-states` and check `state` / `cooldown_until` — an `auth_failed` provider stays out of rotation for 24 hours
+
+## Known gaps
+
+- `stats.api_keys_configured` is a hardcoded constant (`4`), not a count of configured credentials.
+- Watchmode, Fanart.tv, Trakt and Simkl expose a single credential each; the multi-key rotation described in older revisions of this document applies to OMDB only.
+- Fanart.tv URLs are stored on the `movies` row (`logo_path`, `clearart_path`, `discart_path`) but the images are not downloaded to `assets/`; `/api/v1/artwork/{movie_id}/{type}` serves the file path if one exists on disk.
+- The API has no write surface other than `POST /api/v1/movies/{id}/reprocess`; there is no trigger-scan endpoint, so scanning remains a CLI operation.

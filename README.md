@@ -1,6 +1,6 @@
 # LLM Movie Catalog Utility
 
-A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans SMB movie libraries, detects movies, enriches metadata via TMDB/OMDB/Fanart.tv/Watchmode/Trakt/Simkl, generates locally rendered covers and thumbnails, and persists to SQLite. LLM is used only for ambiguous content via a sequential, fallback-capable provider chain.
+A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans SMB movie libraries, analyses every video with ffprobe over a loopback HTTP server, detects movies, enriches metadata via TMDB/OMDB/Fanart.tv/Watchmode/Trakt/Simkl, generates locally rendered covers and thumbnails, and persists to SQLite. LLM (DeepSeek first) is used only for ambiguous content via a strictly sequential, quality-ordered provider chain.
 
 ## Architecture
 
@@ -12,11 +12,13 @@ llm_catalog/
 ├── llm.yaml              # LLM provider chain (git-ignored)
 ├── llm.yaml.example      # Committed example template
 ├── go.mod                # Go module definition
-├── go.sum                # Go module checksums (git-ignored)
+├── go.sum                # Go module checksums (committed)
 ├── cmd/catalog/main.go   # Go binary entry point (CLI scanner)
-├── cmd/api-gin/main.go   # Gin Gonic HTTP/3 REST API server
-├── bin/catalog           # Built binary (git-ignored)
-├── bin/api               # Built API binary (git-ignored)
+├── cmd/api-gin/main.go   # Canonical REST API server (Gin Gonic, h2c HTTP/2)
+├── cmd/api/main.go       # Legacy net/http API server (no /v1 prefix)
+├── catalog               # Built CLI binary at repo root (git-ignored)
+├── bin/catalog           # Optional build output location (git-ignored)
+├── bin/api               # Optional build output location (git-ignored)
 ├── assets/               # Covers, thumbnails, frames (git-ignored, regenerated locally)
 │   ├── covers/
 │   ├── thumbnails/
@@ -57,14 +59,16 @@ llm_catalog/
 | Credentials | `reader` / `<REDACTED_SMB_PASSWORD>` (read-only) |
 | All Go + bash wrapper | `cmd/catalog/main.go` + `catalog-scan` |
 | SQLite, create-if-missing | `internal/db/schema.go` `Open()` + `Migrate()` |
-| Rescan only new/changed | Fingerprint = path + size + mtime + SHA256 hash |
+| Rescan only new/changed | Fingerprint stored in `scan_state`. With `fast_scan: true` (default) it is a SHA-256 of `path\|size\|mtime`; with `fast_scan: false` the file content is hashed over SMB |
 | Multiple versions per title | `movie_versions` table, `movies.total_versions` counter |
-| LLM only when deterministic fails | `detectFromFilename` → OpenCV cross-check → LLM fallback |
-| Strictly sequential LLM | `sync.Mutex` in `llm.Client` |
-| Provider chain sorted by quality | `llm.yaml` `quality_score`, descending sort |
-| OpenCV deterministic cross-check | ffprobe metadata probe before LLM |
-| TMDB primary, OMDB fallback | `internal/metadata` `Enricher` chain |
-| Additional providers: Fanart.tv, Watchmode, Trakt, Simkl | Artwork, streaming availability, social metadata |
+| LLM only when deterministic fails | `parser.ParseFilename` confidence < `metadata_confidence_threshold` → ffprobe metadata cross-check → LLM |
+| Strictly sequential LLM | `sync.Mutex` in `llm.Client`; one in-flight request across all providers |
+| Provider chain sorted by quality | `EnabledProviders()` sorts `quality_score` descending; disabled providers skipped |
+| Every video analysed, no size cap | `analyzer.AnalyzeVideo` runs ffprobe over a loopback HTTP server with Range support (seeks header bytes only, never a full download) |
+| Per-stream rows | `video_streams`: one row per video/audio/subtitle stream per version |
+| Provider health + audit | `provider_state` (cooldown, backoff, auth_failed, token totals) and `provider_events` (audit log) |
+| TMDB primary, OMDB fallback | `internal/metadata` `Enricher.Enrich` stages 1–3 |
+| Additional providers: Fanart.tv, Watchmode, Trakt, Simkl | Merged onto a successful TMDB result: artwork, streaming availability, ratings |
 | Assets under `assets/`, **never** git-versioned | `.gitignore` covers `assets/*` (keeps `assets/.gitkeep`); `internal/assets` regenerates them |
 | Configs git-ignored + `.example` templates | `.gitignore` ignores `config.yaml`, `llm.yaml` |
 | Parallel root division | Worker pool + semaphore per division dir |
@@ -73,14 +77,15 @@ llm_catalog/
 | Processing status tracking | `processing_status` column on `movie_versions` |
 | Enrichment status tracking | `enrichment_status` column on `movies` |
 | Individual movie re-processing | `POST /api/v1/movies/{id}/reprocess` REST endpoint |
-| Full REST API | Gin Gonic HTTP/3 with 12+ endpoints |
+| Full REST API | Gin Gonic over cleartext HTTP/2 (h2c), 12 routes |
+| Frame extraction | ffmpeg reads the film through the same loopback Range server — no download, no size guard |
 
-## Live Scan Results (2026-12-02)
+## Historical Scan Snapshot (2026-12-02)
 
-A full live scan was run against both SMB endpoints with an empty database:
+This is a dated record of one full scan against both SMB endpoints with an empty database. It is **not** a description of current state — query `/api/v1/provider-states` and the database for that. Video analysis and `video_streams` were not yet implemented at the time, so no analysis or per-stream counts appear here.
 
 | Metric | Result |
-|---|---|
+| --- | --- |
 | Endpoints scanned | 2 (`synology-home`, `synology-office`) |
 | Movies catalogued | 847 |
 | Versions | 874 |
@@ -91,20 +96,24 @@ A full live scan was run against both SMB endpoints with an empty database:
 | Scan duration | ~8 hours |
 | Errors | None (all retries handled gracefully) |
 
-### Enrichment Chain Status
-- **TMDB**: Primary provider, working
-- **OMDB**: Working (keys: `<REDACTED_OMDB_KEY_1>`, `<REDACTED_OMDB_KEY_2>`)
-- **Fanart.tv**: Not tested (API key needed)
-- **Watchmode**: Not tested (API key needed)
-- **Trakt.tv**: Configured with API keys, integrated into enrichment chain
-- **Simkl**: Configured with API keys, integrated into enrichment chain
-- **LLM**: All providers fail (placeholder API keys)
+Enrichment state observed at that time:
+- **TMDB**: primary provider, working
+- **OMDB**: working, two keys configured
+- **Fanart.tv**, **Watchmode**: not exercised (no API key at the time)
+- **Trakt.tv**, **Simkl**: configured and wired into the chain
+- **LLM**: every provider returned 401/404 with placeholder keys
 
 ### Known Issues
-1. OMDB API key returns 401 — needs valid key in `config.yaml`
-2. LLM providers all return 401/404 — needs valid API keys
-3. Some filenames parse incorrectly (e.g., "Gate.2" parsed as part number, stripping "Gate 2")
-4. Frame extraction skipped for files > 500 MB (avoids downloading entire movies over SMB)
+
+1. Any provider returning 401 needs a valid credential in `config.yaml` / `llm.yaml`.
+2. Some filenames parse incorrectly (e.g., "Gate.2" parsed as part number, stripping "Gate 2").
+3. Frame extraction also streams over the loopback Range server, so there is no 500 MB guard any more and no full-file download for ffmpeg.
+
+Current provider health is not guessed from this section — query it:
+
+```bash
+curl -s http://localhost:8080/api/v1/provider-states | jq
+```
 
 
 ## Quick Start
@@ -121,10 +130,10 @@ cp llm.yaml.example llm.yaml
 ### 2. Build and Run Scanner
 
 ```bash
-# Build
+# Build to bin/
 go build -o bin/catalog ./cmd/catalog
 
-# Or use the bash wrapper (auto-builds on first run)
+# Or use the bash wrapper — it builds ./catalog at the repo root on first run
 ./catalog-scan scan
 
 # Rescan only changed files
@@ -135,17 +144,24 @@ go build -o bin/catalog ./cmd/catalog
 
 # Reset database
 ./catalog-scan reset-db
+
+# Show version
+./catalog-scan version
 ```
+
+Both binaries read `config.yaml` from the current working directory, so run them from the repository root.
 
 ### 3. Build and Run API Server
 
 ```bash
-# Build
+# Canonical API server (Gin Gonic, /api/v1/*)
 go build -o bin/api ./cmd/api-gin
-
-# Run
 ./bin/api
-# Server listens on :8080 (or CATALOG_API_ADDR env var)
+# Listens on :8080, or the CATALOG_API_ADDR env var
+
+# Legacy net/http server (/api/*, on-demand cover resizing) — same default port,
+# so only one of the two can run at a time
+go build -o bin/api-legacy ./cmd/api
 ```
 
 ### 4. Verify
@@ -159,12 +175,49 @@ sqlite3 data/movie_catalog.sqlite "SELECT canonical_title, total_versions FROM m
 
 # Check processing status
 sqlite3 data/movie_catalog.sqlite "SELECT processing_status, COUNT(*) FROM movie_versions GROUP BY processing_status;"
+
+# Check ffprobe analysis coverage
+sqlite3 data/movie_catalog.sqlite "SELECT COUNT(*) FROM movie_versions WHERE analyzed_at IS NOT NULL AND analyzed_at != '';"
+
+# Check per-stream rows
+sqlite3 data/movie_catalog.sqlite "SELECT stream_type, COUNT(*) FROM video_streams GROUP BY stream_type;"
+
+# Audit video streams by language and codec
+sqlite3 data/movie_catalog.sqlite "SELECT language, codec_name, COUNT(*) FROM video_streams WHERE stream_type='audio' GROUP BY 1,2 ORDER BY 3 DESC;"
 ```
 
-## API Endpoints (Phase 2 — Gin Gonic HTTP/3)
+## CLI Reference
+
+`cmd/catalog` is the CLI. `./catalog-scan` is a hand-written bash wrapper around it: on first run it builds `./catalog` at the repository root, then forwards the command plus any extra arguments verbatim. All commands read `config.yaml` from the working directory, so run them from the repo root.
+
+| Command | Wrapper | What it does |
+| --- | --- | --- |
+| `scan` | `./catalog-scan scan` | Walks every enabled endpoint and processes every video file it finds. `config.yaml`, the DB, migrations and provider-state tables must already be valid; it does **not** skip already-complete files |
+| `rescan` | `./catalog-scan rescan` | Same walk, but skips a file whose fingerprint matches `scan_state` **and** whose version is `processing_status = 'complete'`. Also skips fingerprints already catalogued complete elsewhere |
+| `reset-db` | `./catalog-scan reset-db` | Deletes all rows from all ten tables in one transaction (child tables first). Files under `assets/` are left on disk |
+| `status` | `./catalog-scan status` | Prints movie count, version count, configured endpoint count and one line per endpoint. No DB writes |
+| `version` | `./catalog-scan version` | Prints `llm-catalog v0.1.0 (Phase 1)` |
+| — | `./catalog-scan help` | Wrapper-only usage text |
+
+Running `catalog` with no argument (or an unknown command) prints usage and exits non-zero. There is no `serve`/`api` subcommand: the API is a separate binary.
+
+## Video Analysis
+
+Every video file that is processed is analysed — there is no size limit on analysis.
+
+1. The scanner calls `analyzer.AnalyzeVideo`, which starts an in-process loopback HTTP server (`127.0.0.1`, ephemeral port) serving the SMB file handle through `http.ServeContent`, so it honours `Range` requests. The same helper (`analyzer.ServeMedia`) is reused for frame extraction, so ffmpeg also reads only the byte ranges it needs.
+2. `ffprobe -show_format -show_streams -show_chapters` reads only the header bytes it needs (typically a few MB) instead of downloading the movie. The probe is bounded by a 5-minute context.
+3. The result lands on the `movie_versions` row: `quality_label`, `quality_score`, `container_format`, `overall_bitrate`, `duration_seconds`, `video_hdr`, `video_codec`, `video_profile`, `video_bitrate`, `video_framerate`, `video_resolution`, `video_colorspace`, `video_chroma`, `audio_tracks` (JSON), `subtitle_tracks` (JSON), `analysis_version`, `analyzed_at`.
+4. One `video_streams` row per video/audio/subtitle stream is written in the same transaction, so per-track queries work without parsing JSON.
+
+If ffprobe fails, the failure is logged as a warning and the movie is still catalogued — the version row simply has no analysis fields.
+
+There is no size limit, for analysis or for frames. Both path go through the loopback Range server, so nothing is downloaded or buffered in full. Frame extraction is skipped only when `assets.generate_video_thumbnails` is false or `ffmpeg` is not on `PATH`.
+
+## API Endpoints (Phase 2 — Gin Gonic over h2c HTTP/2)
 
 | Method | Endpoint | Description |
-|---|---|---|
+| --- | --- | --- |
 | GET | `/health` | Health check |
 | GET | `/api/v1/movies` | List movies (paginated) |
 | GET | `/api/v1/movies/{id}` | Get full movie detail with versions |
@@ -173,31 +226,39 @@ sqlite3 data/movie_catalog.sqlite "SELECT processing_status, COUNT(*) FROM movie
 | GET | `/api/v1/versions/{id}/streams` | Get video/audio/subtitle streams |
 | GET | `/api/v1/search?q=QUERY` | Search movies by title or plot |
 | GET | `/api/v1/stats` | Catalogue statistics |
+| GET | `/api/v1/provider-states` | Provider state/cooldown/token totals |
 | GET | `/api/v1/covers/{movie_id}` | Get cover image (original size) |
 | GET | `/api/v1/artwork/{movie_id}/{type}` | Get artwork (logo, clearart, discart) |
 | POST | `/api/v1/movies/{id}/reprocess` | Re-process individual movie from clean slate |
 
 ## Multi-Provider Metadata Chain
 
-The enricher chain runs providers in order until one succeeds with validated complete data:
+`Enricher.Enrich` (`internal/metadata/enricher.go`) has three real stages. Only the first two are fallbacks; the rest are additive merges performed *after* a successful, validated TMDB result.
 
-1. **TMDB** — Canonical titles, posters, backdrops, cast, crew, genres, ratings
-2. **OMDB** — IMDb/Rotten Tomatoes/Metacritic ratings (multi-key rotation)
-3. **Fanart.tv** — HD logos, clearart, discart artwork
-4. **Watchmode** — Streaming availability by country
-5. **Trakt.tv** — Community ratings, alternative titles
-6. **Simkl** — Multi-media tracking data
-7. **LLM** — Only for ambiguous content (confidence < threshold)
+1. **TMDB** (stage 1) — canonical title, poster, backdrop, cast, crew, genres, runtime. Result must pass `validateMovie`.
+   - On success, the following are merged onto the same record: **Watchmode** (streaming providers, release date, runtime, rating), **Trakt.tv** (rating, longer plot, genres, cast), **Simkl** (rating, plot, genres, cast), **Fanart.tv** (logo, clearart, discart). Each merge is skipped while its provider is in cooldown or `auth_failed`.
+2. **OMDB** (stage 2) — fallback when TMDB is unavailable or its result fails validation. Looks up by IMDb ID first, then title + year.
+3. **LLM** (stage 3) — fallback when stages 1–2 both fail **and** the filename parse confidence is below `scanner.metadata_confidence_threshold`.
 
 ### API Keys
 
-All providers support multiple API keys for rotation on rate-limit/failure:
+Only **OMDB** accepts multiple keys (`api_keys`) and rotates them on 401/403/rate-limit. Every other provider takes a single credential:
 ```yaml
 omdb:
-  api_keys: ["key1", "key2", "key3"]
+  api_keys: ["YOUR_OMDB_KEY_1", "YOUR_OMDB_KEY_2"]
 watchmode:
-  api_keys: ["key1", "key2"]
+  api_key: "YOUR_WATCHMODE_API_KEY"   # single key only
 ```
+
+## LLM Provider Chain
+
+- **DeepSeek first.** The shipped `llm.yaml.example` puts DeepSeek (`https://api.deepseek.com/v1`, `deepseek-chat`) at `quality_score: 100`. DeepSeek is OpenAI-compatible, so it is normally declared with `type: "openai"`; a dedicated `type: "deepseek"` client also exists.
+- **Ordering:** `EnabledProviders()` filters `enabled: true` and sorts by `quality_score` descending.
+- **Sequential:** `llm.Client` holds a `sync.Mutex` for the whole `IdentifyMovie` call — exactly one request is in flight at a time.
+- **Cooldown / backoff:** failures transition `provider_state` to `cooling_down` with exponential backoff (`base << (consecutive_failures-1)`, capped at `MaxCooldownSeconds` = 300 s). Auth errors set `auth_failed`, which auto-resets after 24 h. A cooling-down or auth-failed provider is skipped, not retried.
+- **Quality gate:** if a provider returns confidence below `fallback_below_quality_score/100`, the next provider is tried.
+- **Token accounting:** `provider_state` keeps `total_requests`, `total_tokens`, `total_prompt_tokens`, `total_completion_tokens`, `total_failures`, `total_auth_failures`, `total_rate_limits` per provider.
+- **Audit:** `provider_events` records `state_transition`, `cooldown_start`, `cooldown_end`, `test_call`, `test_success`, `test_failure`, `admin_notified` with old/new state, error code, cooldown seconds and retry count.
 
 ### Cover Resolution
 
@@ -213,7 +274,8 @@ All covers downloaded at TMDB `original` size (typically 2000x3000+ pixels) suit
 ## Documentation
 
 | Doc | Description |
-|---|---|
+| --- | --- |
+| [docs/README.md](docs/README.md) | Documentation index and asset/secret policy |
 | [docs/configuration.md](docs/configuration.md) | Full configuration reference |
 | [docs/architecture.md](docs/architecture.md) | System architecture, concurrency, DB schema |
 | [docs/api-integration.md](docs/api-integration.md) | All API providers, endpoints, rate limits |
@@ -224,28 +286,37 @@ All covers downloaded at TMDB `original` size (typically 2000x3000+ pixels) suit
 
 ## Validation Rules
 
-All movies must pass validation before being written:
+`Enricher.validateMovie` gates the *enriched movie* before it is written. An enriched movie is rejected unless every check passes:
 
 | Field | Requirement |
-|---|---|
-| canonical_title | Non-empty, >2 chars |
-| year | 1888–current_year+2 |
+| --- | --- |
+| canonical_title | Length >= 2 |
+| year | 1888 – current_year+2 |
 | tmdb_id | >0 |
-| imdb_id | Starts with "tt", >=7 chars |
-| plot | >50 characters |
-| language | ISO 639-1 (2 chars) |
-| actors | >5 characters |
-| score_imdb | 0–10 |
-| score_rotten_tomatoes | 0–100 |
+| imdb_id | Starts with `tt` and length >= 7 |
+| plot | Length >= 10 |
+| language | Exactly 2 characters |
+| actors or cast | At least one non-empty |
+| genres | At least one entry |
+| cast | At least one entry |
+| runtime | >0 |
 | poster_path | Must contain `image.tmdb.org/t/p/original` |
-| local_poster_path | File must exist |
 
-Versions must pass:
-- quality_label: Not "Unknown"
-- quality_score: >0
-- video_codec: Non-empty
-- audio_tracks: Valid JSON
-- cover_path: File must exist
+Score ranges and local file existence are **not** validated. There is no version-level validation gate: a `movie_versions` row is written from whatever ffprobe reported, and analysis failure is logged as a warning rather than aborting the movie.
+
+## Known gaps
+
+These are behaviours the code does not implement today, listed so the docs do not overpromise:
+
+- `scan_logs` is never written. `db.LogScanEvent` exists but has no callers, so there is no per-endpoint scan history in the DB.
+- `logging.*` in `config.yaml` is unused: both binaries log through the default `slog` handler to stderr, with no file output or rotation.
+- `rescan.full_rescan_hours`, `rescan.detect_changes`, `rescan.state_file` and `scanner.skip_unchanged` are parsed but not enforced; the `scan_state` table is the only change-detection state.
+- The `opencv` config section is parsed but unused. The pre-LLM cross-check (`opencvCrossCheck`) reads ffprobe `format_tags`; it does not load OpenCV or sample frames.
+- `config.llm.timeout_seconds` and `config.llm.max_retries` are ignored by the LLM client, which uses `llm.yaml` `execution.*` instead.
+- Only `smb://` roots scan. `type: ftp | nfs | https | webdav` is accepted by the config parser and then rejected by the scanner.
+- `GET /api/v1/stats` reports `api_keys_configured` as a hardcoded `4`, not a real count.
+- There is no resume-after-interruption; a failed endpoint restarts its walk on the next run.
+- Cover download validates JPEG magic bytes and a 1 KB floor only — no pixel-dimension check and no perceptual-hash dedup.
 
 ## License
 

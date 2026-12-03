@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -95,7 +94,7 @@ func (t *TraktClient) GetMovie(ctx context.Context, traktID int) (*TraktMovie, e
 		}
 		lastErr = err
 
-		if strings.Contains(err.Error(), "rate limit") || strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403") {
+		if isRetryableKeyError(err) {
 			t.rateLimiter.wait()
 			continue
 		}
@@ -125,7 +124,7 @@ func (t *TraktClient) getMovieWithKey(ctx context.Context, apiKey string, traktI
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("trakt status %d", resp.StatusCode)
+		return nil, &providerStatusError{provider: "trakt", code: resp.StatusCode}
 	}
 
 	var result TraktMovie
@@ -149,7 +148,7 @@ func (t *TraktClient) GetMovieBySlug(ctx context.Context, slug string) (*TraktMo
 		}
 		lastErr = err
 
-		if strings.Contains(err.Error(), "rate limit") || strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403") {
+		if isRetryableKeyError(err) {
 			t.rateLimiter.wait()
 			continue
 		}
@@ -179,7 +178,7 @@ func (t *TraktClient) getMovieBySlugWithKey(ctx context.Context, apiKey, slug st
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("trakt status %d", resp.StatusCode)
+		return nil, &providerStatusError{provider: "trakt", code: resp.StatusCode}
 	}
 
 	var result TraktMovie

@@ -3,15 +3,50 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
 	"llm-catalog/internal/config"
 )
+
+// providerStatusError carries a non-success HTTP status from an upstream
+// metadata provider so key-rotation loops can classify the failure from the
+// status code instead of substring-matching the message text.
+type providerStatusError struct {
+	provider string
+	code     int
+}
+
+func (e *providerStatusError) Error() string {
+	return fmt.Sprintf("%s status %d", e.provider, e.code)
+}
+
+// retryable reports whether the status signals a credential or quota problem
+// that a different API key could resolve. Server-side faults, decode failures
+// and not-found results are not key problems, so they must not consume the
+// remaining keys in the ring (which would also trip provider cooldown logic for
+// an outage the caller cannot fix).
+func (e *providerStatusError) retryable() bool {
+	switch e.code {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return true
+	}
+	return false
+}
+
+// isRetryableKeyError reports whether err was caused by a credential or quota
+// rejection that warrants trying the next API key.
+func isRetryableKeyError(err error) bool {
+	var statusErr *providerStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.retryable()
+	}
+	return false
+}
 
 // WatchmodeClient implements the Watchmode API client for streaming availability.
 type WatchmodeClient struct {
@@ -97,7 +132,7 @@ func (w *WatchmodeClient) SearchByTMDBID(ctx context.Context, tmdbID int) (*Watc
 		}
 		lastErr = err
 
-		if strings.Contains(err.Error(), "rate limit") || strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403") {
+		if isRetryableKeyError(err) {
 			w.rateLimiter.wait()
 			continue
 		}
@@ -127,7 +162,7 @@ func (w *WatchmodeClient) searchByTMDBIDWithKey(ctx context.Context, apiKey stri
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("watchmode status %d", resp.StatusCode)
+		return nil, &providerStatusError{provider: "watchmode", code: resp.StatusCode}
 	}
 
 	var result WatchmodeResponse

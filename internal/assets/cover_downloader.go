@@ -51,10 +51,17 @@ func (d *CoverDownloader) DownloadCover(ctx context.Context, movieID int, url st
 	filename := fmt.Sprintf("cover_%d.jpg", movieID)
 	localPath := filepath.Join(coversPath, filename)
 
-	// Check if already exists and valid
-	if info, err := os.Stat(localPath); err == nil && info.Size() > 1024 {
-		slog.Debug("cover already exists", "path", localPath, "size", info.Size())
-		return localPath, nil
+	// Check if already exists and valid. Validation (size + JPEG magic bytes)
+	// is what decides reuse, so a corrupt leftover is re-downloaded instead of
+	// being handed back to the caller.
+	if _, statErr := os.Stat(localPath); statErr == nil {
+		if verr := d.validateCover(localPath); verr == nil {
+			info, _ := os.Stat(localPath)
+			slog.Debug("cover already exists", "path", localPath, "size", info.Size())
+			return localPath, nil
+		} else {
+			slog.Warn("existing cover failed validation; re-downloading", "path", localPath, "error", verr)
+		}
 	}
 
 	// Download with retry
@@ -202,23 +209,33 @@ func (d *CoverDownloader) CleanupOrphanedCovers(validMovieIDs map[int]bool) (int
 			if entry.IsDir() {
 				continue
 			}
-			// Extract movie ID from filename
 			name := entry.Name()
-			var id int
-			if strings.HasPrefix(name, "cover_") || strings.HasPrefix(name, "thumb_") {
-				_, err := fmt.Sscanf(name, "cover_%d.jpg", &id)
-				if err != nil {
-					fmt.Sscanf(name, "thumb_low_%d.jpg", &id)
-				}
-				if err != nil {
-					fmt.Sscanf(name, "thumb_high_%d.jpg", &id)
-				}
-				if err == nil && !validMovieIDs[id] {
-					os.Remove(filepath.Join(dir, name))
-					removed++
-				}
+			if !strings.HasPrefix(name, "cover_") && !strings.HasPrefix(name, "thumb_") {
+				continue
+			}
+			id, ok := movieIDFromAssetName(name)
+			if !ok || validMovieIDs[id] {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, name)); err == nil {
+				removed++
 			}
 		}
 	}
 	return removed, nil
+}
+
+// movieIDFromAssetName extracts the movie ID from a generated asset filename
+// (cover_12.jpg, thumb_low_12.jpg, thumb_high_12.jpg). Trailing data such as a
+// leftover ".tmp" suffix still yields the ID, so interrupted downloads are
+// reclaimed by the same sweep.
+func movieIDFromAssetName(name string) (int, bool) {
+	patterns := []string{"cover_%d.jpg", "thumb_low_%d.jpg", "thumb_high_%d.jpg"}
+	for _, pattern := range patterns {
+		var id int
+		if _, err := fmt.Sscanf(name, pattern, &id); err == nil {
+			return id, true
+		}
+	}
+	return 0, false
 }

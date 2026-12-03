@@ -32,15 +32,15 @@ type MovieListItem struct {
 
 // ProviderStateInfo represents provider status for admin monitoring.
 type ProviderStateInfo struct {
-	ProviderName   string  `json:"provider_name"`
-	State          string  `json:"state"`
-	CooldownUntil  string  `json:"cooldown_until"`
-	ConsecutiveFailures int   `json:"consecutive_failures"`
-	LastErrorCode  *int    `json:"last_error_code,omitempty"`
-	LastErrorMessage string `json:"last_error_message,omitempty"`
-	LastSuccessAt  *string `json:"last_success_at,omitempty"`
-	LastFailureAt  *string `json:"last_failure_at,omitempty"`
-	RetryCount     int     `json:"retry_count"`
+	ProviderName        string  `json:"provider_name"`
+	State               string  `json:"state"`
+	CooldownUntil       string  `json:"cooldown_until"`
+	ConsecutiveFailures int     `json:"consecutive_failures"`
+	LastErrorCode       *int    `json:"last_error_code,omitempty"`
+	LastErrorMessage    string  `json:"last_error_message,omitempty"`
+	LastSuccessAt       *string `json:"last_success_at,omitempty"`
+	LastFailureAt       *string `json:"last_failure_at,omitempty"`
+	RetryCount          int     `json:"retry_count"`
 }
 
 // VersionInfo represents a version in responses.
@@ -180,9 +180,10 @@ func HandleListMovies(database *sql.DB) gin.HandlerFunc {
 		}
 
 		rows, err := database.Query(
-			`SELECT id, canonical_title, year, tmdb_id, imdb_id, total_versions, plot,
-			 poster_path, backdrop_path, score_imdb, score_rotten_tomatoes, score_metacritic,
-			 enrichment_status
+			`SELECT id, canonical_title, COALESCE(year, 0), COALESCE(tmdb_id, 0), COALESCE(imdb_id, ''),
+			 COALESCE(total_versions, 0), COALESCE(plot, ''), COALESCE(poster_path, ''),
+			 COALESCE(backdrop_path, ''), COALESCE(score_imdb, 0), COALESCE(score_rotten_tomatoes, 0),
+			 COALESCE(score_metacritic, 0), COALESCE(enrichment_status, '')
 			 FROM movies ORDER BY canonical_title LIMIT ? OFFSET ?`,
 			limit, offset,
 		)
@@ -225,12 +226,19 @@ func HandleGetMovie(database *sql.DB) gin.HandlerFunc {
 
 		var m MovieDetail
 		var genresJSON, keywordsJSON, castJSON, crewJSON, enrichmentSourcesJSON string
+		// COALESCE keeps nullable columns from failing the scan: the schema allows NULL
+		// for every metadata column, and Scan cannot convert NULL into a Go value.
 		err = database.QueryRow(
-			`SELECT id, canonical_title, original_title, year, tmdb_id, imdb_id, plot, tagline,
-			 language, genres, keywords, "cast", crew, actors, score_imdb, score_rotten_tomatoes,
-			 score_metacritic, score_tmdb, runtime, certification, release_dates, poster_path,
-			 backdrop_path, logo_path, clearart_path, discart_path, total_versions,
-			 enrichment_status, enrichment_version, last_enriched_at, enrichment_sources
+			`SELECT id, canonical_title, COALESCE(original_title, ''), COALESCE(year, 0),
+			 COALESCE(tmdb_id, 0), COALESCE(imdb_id, ''), COALESCE(plot, ''), COALESCE(tagline, ''),
+			 COALESCE(language, ''), COALESCE(genres, ''), COALESCE(keywords, ''), COALESCE("cast", ''),
+			 COALESCE(crew, ''), COALESCE(actors, ''), COALESCE(score_imdb, 0),
+			 COALESCE(score_rotten_tomatoes, 0), COALESCE(score_metacritic, 0), COALESCE(score_tmdb, 0),
+			 COALESCE(runtime, 0), COALESCE(certification, ''), COALESCE(release_dates, ''),
+			 COALESCE(poster_path, ''), COALESCE(backdrop_path, ''), COALESCE(logo_path, ''),
+			 COALESCE(clearart_path, ''), COALESCE(discart_path, ''), COALESCE(total_versions, 0),
+			 COALESCE(enrichment_status, ''), COALESCE(enrichment_version, 0),
+			 COALESCE(last_enriched_at, ''), COALESCE(enrichment_sources, '')
 			 FROM movies WHERE id = ?`,
 			id,
 		).Scan(&m.ID, &m.CanonicalTitle, &m.OriginalTitle, &m.Year, &m.TMDBID, &m.IMDBID,
@@ -459,9 +467,10 @@ func HandleSearchMovies(database *sql.DB) gin.HandlerFunc {
 
 		like := "%" + q + "%"
 		rows, err := database.Query(
-			`SELECT id, canonical_title, year, tmdb_id, imdb_id, total_versions, plot,
-			 poster_path, backdrop_path, score_imdb, score_rotten_tomatoes, score_metacritic,
-			 enrichment_status
+			`SELECT id, canonical_title, COALESCE(year, 0), COALESCE(tmdb_id, 0), COALESCE(imdb_id, ''),
+			 COALESCE(total_versions, 0), COALESCE(plot, ''), COALESCE(poster_path, ''),
+			 COALESCE(backdrop_path, ''), COALESCE(score_imdb, 0), COALESCE(score_rotten_tomatoes, 0),
+			 COALESCE(score_metacritic, 0), COALESCE(enrichment_status, '')
 			 FROM movies WHERE canonical_title LIKE ? OR plot LIKE ?
 			 ORDER BY canonical_title LIMIT ?`,
 			like, like, limit,
@@ -566,6 +575,17 @@ func HandleReprocessMovie(database *sql.DB) gin.HandlerFunc {
 		id, err := strconv.ParseInt(idStr, 10, 64)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid movie id"})
+			return
+		}
+
+		// The movie must exist: without this check an unknown id silently returns 200.
+		var exists int
+		if err := database.QueryRow(`SELECT COUNT(*) FROM movies WHERE id = ?`, id).Scan(&exists); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if exists == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": "movie not found"})
 			return
 		}
 
@@ -682,4 +702,3 @@ func HandleProviderStates(database *sql.DB) gin.HandlerFunc {
 		c.JSON(http.StatusOK, items)
 	}
 }
-

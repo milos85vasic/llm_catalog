@@ -343,13 +343,17 @@ func InsertSubtitle(database *sql.DB, versionID, movieID int64, language, path, 
 }
 
 // InsertAssetTx inserts an asset row within an existing transaction.
-func InsertAssetTx(tx *sql.Tx, versionID int64, typ, filePath string, width, height, fileSize int) error {
+//
+// created_at is NOT NULL in the schema and must be supplied explicitly; omitting
+// it makes every asset insert fail with a constraint error.
+func InsertAssetTx(tx *sql.Tx, versionID int64, typ, filePath string, width, height, fileSize int, sha256Hex string) error {
 	_, err := tx.Exec(
-		`INSERT INTO assets (version_id, type, path, width, height, file_size) VALUES (?, ?, ?, ?, ?, ?)`,
-		versionID, typ, filePath, width, height, fileSize,
+		`INSERT INTO assets (version_id, type, path, width, height, file_size, sha256, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		versionID, typ, filePath, width, height, fileSize, sha256Hex, now(),
 	)
 	if err != nil {
-		return fmt.Errorf("insert asset: %w", err)
+		return fmt.Errorf("insert asset %q: %w", filePath, err)
 	}
 	return nil
 }
@@ -398,13 +402,14 @@ func InsertVersion(database *sql.DB, v VersionRow) (int64, error) {
 }
 
 // InsertAsset inserts an asset row for a version.
-func InsertAsset(database *sql.DB, versionID int64, typ, filePath string, width, height, fileSize int) error {
+func InsertAsset(database *sql.DB, versionID int64, typ, filePath string, width, height, fileSize int, sha256Hex string) error {
 	_, err := database.Exec(
-		`INSERT INTO assets (version_id, type, path, width, height, file_size) VALUES (?, ?, ?, ?, ?, ?)`,
-		versionID, typ, filePath, width, height, fileSize,
+		`INSERT INTO assets (version_id, type, path, width, height, file_size, sha256, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		versionID, typ, filePath, width, height, fileSize, sha256Hex, now(),
 	)
 	if err != nil {
-		return fmt.Errorf("insert asset: %w", err)
+		return fmt.Errorf("insert asset %q: %w", filePath, err)
 	}
 	return nil
 }
@@ -542,20 +547,41 @@ func now() string {
 
 // Open opens (or creates) the SQLite database at the given path with WAL mode.
 func Open(dbPath string) (*sql.DB, error) {
-	database, err := sql.Open("sqlite", dbPath)
+	// PRAGMAs are per-connection, so setting them with a one-off Exec only
+	// configures whichever pooled connection happened to serve that call. Driver
+	// DSN pragmas are applied to every connection the pool opens.
+	dsn := "file:" + dbPath +
+		"?_pragma=journal_mode(WAL)" +
+		"&_pragma=foreign_keys(1)" +
+		"&_pragma=busy_timeout(10000)" +
+		"&_pragma=synchronous(NORMAL)"
+
+	database, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database %s: %w", dbPath, err)
 	}
 
-	// Enable WAL mode for concurrent reads
-	if _, err := database.Exec("PRAGMA journal_mode=WAL"); err != nil {
+	// SQLite allows a single writer; a small pool keeps read concurrency without
+	// multiplying lock contention.
+	database.SetMaxOpenConns(4)
+	database.SetMaxIdleConns(4)
+
+	// Fail fast on a bad path/permissions instead of at first use.
+	if err := database.Ping(); err != nil {
 		database.Close()
-		return nil, fmt.Errorf("set WAL mode: %w", err)
+		return nil, fmt.Errorf("connect to database %s: %w", dbPath, err)
 	}
 
-	if _, err := database.Exec("PRAGMA foreign_keys=ON"); err != nil {
+	// Confirm the pragmas really landed, so a driver change cannot silently
+	// reintroduce SQLITE_BUSY storms.
+	var busyTimeout int
+	if err := database.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
 		database.Close()
-		return nil, fmt.Errorf("enable foreign keys: %w", err)
+		return nil, fmt.Errorf("read busy timeout: %w", err)
+	}
+	if busyTimeout < 1000 {
+		database.Close()
+		return nil, fmt.Errorf("busy timeout is %dms, expected at least 1000ms", busyTimeout)
 	}
 
 	return database, nil
@@ -570,19 +596,45 @@ func Migrate(database *sql.DB) error {
 }
 
 // Reset deletes all data from the catalogue tables but keeps the schema.
+//
+// Tables are deleted only if they exist: provider_state and provider_events are
+// created lazily by ProviderStateManager.EnsureTables, so a database that has
+// never run the LLM/provider path would otherwise fail the whole reset.
 func Reset(database *sql.DB) error {
+	// Child tables before parents so foreign keys stay satisfied.
+	tables := []string{
+		"video_streams",
+		"subtitle_version_matches",
+		"assets",
+		"subtitles",
+		"movie_versions",
+		"movies",
+		"scan_state",
+		"scan_logs",
+		"provider_events",
+		"provider_state",
+	}
+
 	tx, err := database.Begin()
 	if err != nil {
 		return fmt.Errorf("begin reset transaction: %w", err)
 	}
 	defer tx.Rollback()
 
-	_, err = tx.Exec(`DELETE FROM video_streams; DELETE FROM subtitle_version_matches;
-		DELETE FROM assets; DELETE FROM subtitles; DELETE FROM movie_versions;
-		DELETE FROM movies; DELETE FROM scan_state; DELETE FROM scan_logs;
-		DELETE FROM provider_events; DELETE FROM provider_state;`)
-	if err != nil {
-		return fmt.Errorf("execute reset: %w", err)
+	for _, table := range tables {
+		var count int
+		err := tx.QueryRow(
+			`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table,
+		).Scan(&count)
+		if err != nil {
+			return fmt.Errorf("check table %s exists: %w", table, err)
+		}
+		if count == 0 {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM ` + table); err != nil {
+			return fmt.Errorf("delete from %s: %w", table, err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

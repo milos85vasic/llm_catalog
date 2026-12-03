@@ -2,63 +2,78 @@
 
 Two configuration files drive the utility:
 
-- `config.yaml` — runtime configuration (endpoints, DB, scanner, TMDB, logging). **Git-ignored.**
+- `config.yaml` — runtime configuration (endpoints, DB, assets, scanner, providers, logging). **Git-ignored.**
 - `llm.yaml` — LLM provider chain. **Git-ignored.**
 
-Committed templates: `config.yaml.example` and `llm.yaml.example`. Copy them and fill in your own values.
+Committed templates: `config.yaml.example` and `llm.yaml.example`. Copy them and fill in your own values. Neither file is optional: `config.Load("config.yaml")` and `llm.LoadLLMConfig(cfg.LLM.ConfigPath)` are both fatal on a missing file.
+
+Assets are **git-ignored** (`assets/*` with only `assets/.gitkeep` versioned) and regenerated locally — see [operations.md](operations.md).
 
 ## config.yaml
 
 ### endpoints (list)
-One or more endpoints to scan. All are merged into a single consistent catalogue.
+
+One or more endpoints to scan. All **enabled** endpoints are merged into a single consistent catalogue. A disabled endpoint is skipped but never deleted: data from a previously-scanned endpoint survives disabling it.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| id | string | Unique endpoint identifier |
+| id | string | Unique endpoint identifier (stored as `movie_versions.endpoint_id`) |
 | name | string | Human-readable name |
-| type | string | Protocol: `smv` (SMB), `ftp`, `nfs`, `https`, `webdav` |
-| root | string | Root path/URL to scan recursively |
-| username | string | Auth username (SMB: `reader`) |
+| type | string | Protocol label. `smv` (SMB) is the only value that works — the scanner rejects any root that does not begin with `smb://` |
+| root | string | Root to scan recursively, e.g. `smb://host/share/path` |
+| username | string | Auth username |
 | password | string | Auth password (set in local `config.yaml` — never commit it) |
-| domain / workgroup | string | SMB domain/workgroup |
+| domain | string | SMB domain (may be empty) |
+| workgroup | string | SMB workgroup (may be empty) |
 | port | int | SMB port (default 445) |
 | timeout_seconds | int | Operation timeout |
 | max_concurrent_listings | int | Parallel directory listings |
+| enabled | bool | Whether this endpoint is scanned. The zero value is `false`, so set it explicitly |
+| retry_count | int | SMB dial and share-mount attempts per endpoint. Defaults to 3 when unset or <= 0 |
+| retry_delay_seconds | int | Fixed sleep between retry attempts. Defaults to 5 when unset or <= 0 |
 
 ### database
+
 | Field | Type | Description |
 |-------|------|-------------|
-| path | string | SQLite DB file path (`./data/movie_catalog.sqlite`) |
+| path | string | SQLite DB file path (`./data/movie_catalog.sqlite`). Required — validation fails without it |
 | wal_mode | bool | Enable WAL mode |
 | max_open_connections | int | SQLite connection limit |
 | max_idle_connections | int | Idle connection limit |
 
 ### assets
+
 | Field | Type | Description |
 |-------|------|-------------|
 | root | string | Assets root (`./assets`) |
 | covers_dir | string | Covers subdirectory |
 | thumbnails_dir | string | Thumbnails subdirectory |
 | frames_dir | string | Video frames subdirectory |
-| cover_size | string | Cover resolution: `original` downloads highest-resolution TMDB poster suitable for 4k/8k backgrounds; clients resize/cache to optimized sizes |
+| cover_size | string | Cover resolution. `original` (the default) downloads the highest-resolution TMDB poster, suitable for 4k/8k backgrounds; clients resize/cache to optimized sizes |
 | thumbnail_low_height | int | Low-quality thumbnail height (px) |
 | thumbnail_high_height | int | High-quality thumbnail height (px) |
 | thumbnail_quality | int | JPEG quality 1–100 |
 | thumbnail_format | string | `jpg`, `png`, `webp` |
-| generate_video_thumbnails | bool | Extract frames via OpenCV |
+| generate_video_thumbnails | bool | Extract frames via ffmpeg |
 | frame_sample_interval_seconds | int | Frame sampling interval |
 
+Frame extraction does **not** require downloading the file: ffmpeg reads it through the same loopback `Range` server used for analysis, so there is no size threshold. Frames are skipped only when `generate_video_thumbnails` is false or `ffmpeg` is not on `PATH`.
+
 ### scanner
+
 | Field | Type | Description |
 |-------|------|-------------|
-| worker_count | int | Parallel scanner workers |
+| worker_count | int | Parallel scanner workers. Defaults to 8 when unset or <= 0 |
 | root_division_depth | int | Directory depth at which to divide roots among workers |
-| skip_unchanged | bool | Skip unchanged files on rescan |
-| hash_algorithm | string | `none`, `md5`, `sha1`, `sha256` |
+| skip_unchanged | bool | Skip unchanged files on rescan (parsed; change detection is driven by the `scan_state` table) |
+| hash_algorithm | string | `none`, `md5`, `sha1`, `sha256`. Defaults to `sha256` |
+| fast_scan | bool | Skip the content hash. The fingerprint becomes a local SHA-256 of `path\|size\|mtime`, so the file is never read over SMB just to hash it |
 | video_extensions | list | Video file extensions to detect |
 | subtitle_extensions | list | Subtitle file extensions to detect |
+| metadata_confidence_threshold | float64 | Parser confidence at or above which the filename result is trusted without an LLM call. The scanner falls back to 0.7 when unset or <= 0 |
 
 ### tmdb
+
 | Field | Type | Description |
 |-------|------|-------------|
 | api_key | string | TMDB API v3 key |
@@ -66,27 +81,39 @@ One or more endpoints to scan. All are merged into a single consistent catalogue
 | base_url | string | `https://api.themoviedb.org/3` |
 | image_base_url | string | `https://image.tmdb.org/t/p` |
 | timeout_seconds | int | Request timeout |
-| rate_limit_per_second | int | Max TMDB requests/sec |
+| rate_limit_per_second | int | Max TMDB requests/sec. Defaults to 4 when unset or <= 0 |
 | enable_omdb_fallback | bool | Fall back to OMDB on failure |
 
 ### omdb
+
 | Field | Type | Description |
 |-------|------|-------------|
-| api_keys | list | OMDB API keys (multi-key rotation on rate-limit/failure) |
-| api_key | string | Deprecated — use api_keys |
+| api_keys | list | OMDB API keys. Multiple keys are rotated on 401/403/rate-limit. OMDB is the **only** provider with multi-key rotation |
+| api_key | string | Deprecated single key, used only when `api_keys` is empty |
 | base_url | string | `https://www.omdbapi.com/` |
 | timeout_seconds | int | Request timeout |
 | rate_limit_per_second | int | Max OMDB requests/sec |
 
-### watchmode
+### fanart_tv
+
 | Field | Type | Description |
 |-------|------|-------------|
-| api_key | string | Watchmode API key |
+| api_key | string | Fanart.tv API key. When empty, artwork enrichment is skipped entirely |
+| base_url | string | `https://webservice.fanart.tv/v3` |
+| timeout_seconds | int | Request timeout |
+| rate_limit_per_second | int | Max Fanart.tv requests/sec |
+
+### watchmode
+
+| Field | Type | Description |
+|-------|------|-------------|
+| api_key | string | Watchmode API key. Single key only — there is no `api_keys` list |
 | base_url | string | `https://api.watchmode.com` |
 | timeout_seconds | int | Request timeout |
 | rate_limit_per_second | int | Max Watchmode requests/sec |
 
 ### trakt
+
 | Field | Type | Description |
 |-------|------|-------------|
 | client_id | string | Trakt.tv client ID |
@@ -96,41 +123,50 @@ One or more endpoints to scan. All are merged into a single consistent catalogue
 | rate_limit_per_second | int | Max Trakt requests/sec |
 
 ### simkl
+
 | Field | Type | Description |
 |-------|------|-------------|
 | client_id | string | Simkl client ID |
 | client_secret | string | Simkl client secret |
-| base_url | string | `https://api.simkl.org` |
+| base_url | string | `https://api.simkl.com` |
 | timeout_seconds | int | Request timeout |
 | rate_limit_per_second | int | Max Simkl requests/sec |
 
 ### llm
+
+Client wiring only. `internal/llm` takes its HTTP timeout and retry budget from `llm.yaml`'s `execution:` block, not from here.
+
 | Field | Type | Description |
 |-------|------|-------------|
-| config_path | string | Path to `llm.yaml` |
-| sequential | bool | Strictly sequential LLM execution |
-| max_concurrent | int | Max concurrent LLM requests (if sequential=false) |
-| timeout_seconds | int | Per-request timeout |
-| max_retries | int | Retries per provider before fallback |
+| config_path | string | Path to `llm.yaml`. Required and fatal if missing |
+| sequential | bool | Strictly sequential LLM execution (the client serialises unconditionally) |
+| max_concurrent | int | Parsed but unused — a `sync.Mutex` allows one request at a time |
+| timeout_seconds | int | Parsed; the effective timeout comes from `llm.yaml` `execution.timeout_seconds` |
+| max_retries | int | Parsed; the effective budget comes from `llm.yaml` `execution.max_retries` |
 | only_on_ambiguous | bool | Only invoke LLM when deterministic detection fails |
 
 ### opencv
+
+Parsed but not consumed by the current scanner. The "deterministic cross-check" that runs before the LLM is `opencvCrossCheck`, which reads ffprobe `format_tags=title`/`comment` — it does not load OpenCV or extract frames.
+
 | Field | Type | Description |
 |-------|------|-------------|
-| enabled | bool | Enable OpenCV cross-check |
-| library_path | string | OpenCV library path (empty = bundled) |
-| extract_frames | bool | Extract frames from video |
-| frames_per_video | int | Frames to extract per video |
-| deterministic_threshold | float64 | Confidence threshold for deterministic match |
+| enabled | bool | Parsed, unused |
+| library_path | string | Parsed, unused |
+| extract_frames | bool | Parsed, unused |
+| frames_per_video | int | Parsed, unused |
+| deterministic_threshold | float64 | Parsed, unused — use `scanner.metadata_confidence_threshold` |
 
 ### rescan
+
 | Field | Type | Description |
 |-------|------|-------------|
-| full_rescan_hours | int | Full rescan interval (0 = changed-only) |
-| detect_changes | bool | Detect file changes via fingerprint |
-| state_file | string | Scan state persistence path |
+| full_rescan_hours | int | Intended full-rescan interval (0 = changed-only); not enforced today |
+| detect_changes | bool | Intended change-detection toggle; not enforced today |
+| state_file | string | Intended scan-state path; scan state actually lives in the `scan_state` table |
 
 ### logging
+
 | Field | Type | Description |
 |-------|------|-------------|
 | level | string | `debug`, `info`, `warn`, `error` |
@@ -141,26 +177,69 @@ One or more endpoints to scan. All are merged into a single consistent catalogue
 
 ## llm.yaml
 
-Providers sorted by preference (top = best quality). Execution is sequential — one LLM request at a time.
+The chain is DeepSeek-first. Providers are filtered by `enabled: true` and then sorted by `quality_score` **descending** — the numeric score, not the file order, decides precedence. Execution is strictly sequential: one request in flight across the whole chain.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| providers[].name | string | Provider display name |
-| providers[].type | string | `openai`, `anthropic`, `ollama` |
-| providers[].base_url | string | API base URL |
-| providers[].api_key | string | API key |
-| providers[].model | string | Model identifier |
+| providers[].name | string | Provider display name, also the `provider_state` key |
+| providers[].type | string | `openai`, `anthropic`, `ollama`, `deepseek`. DeepSeek is OpenAI-compatible and is normally declared as `type: "openai"` with the DeepSeek `base_url` |
+| providers[].base_url | string | API base URL (`https://api.deepseek.com/v1` for DeepSeek) |
+| providers[].api_key | string | API key, or an empty string for local providers |
+| providers[].model | string | Model identifier (`deepseek-chat`) |
 | providers[].max_tokens | int | Max tokens |
 | providers[].temperature | float | Sampling temperature |
-| providers[].quality_score | int | Quality score (higher = preferred) |
-| providers[].enabled | bool | Provider enabled |
+| providers[].quality_score | int | Ordering key, higher first |
+| providers[].enabled | bool | Disabled providers are never called and never enter the chain |
 
 ### execution
+
 | Field | Type | Description |
 |-------|------|-------------|
-| sequential | bool | One request at a time |
-| max_concurrent | int | Max concurrent (if sequential=false) |
-| timeout_seconds | int | Per-request timeout |
-| max_retries | int | Retries per provider |
-| fallback_below_quality_score | int | Fallback threshold |
+| sequential | bool | One request at a time (the client always serialises, regardless of this flag) |
+| max_concurrent | int | Parsed but unused |
+| timeout_seconds | int | Per-request HTTP timeout. Defaults to **60** when the key is absent |
+| max_retries | int | Retries per provider. Defaults to **2** when the key is absent |
+| fallback_below_quality_score | int | If a provider returns confidence below `value/100`, the next provider is tried |
 | only_on_ambiguous | bool | Only invoke LLM on ambiguous content |
+
+### Provider health, cooldown and token accounting
+
+Cooldown and accounting are not configured in YAML — they are persisted in the database by `db.ProviderStateManager`:
+
+- Base cooldown seconds: `1` for `tmdb`, `omdb`, `fanarttv`, `watchmode`, `trakt`, `simkl` and `deepseek`; `5` for `llm`.
+- Exponential backoff: `base << (consecutive_failures - 1)`, capped at **300 s** (`MaxCooldownSeconds`).
+- `auth_failed` providers are skipped and auto-reset after 24 hours.
+- Cumulative counters on `provider_state`: `total_requests`, `total_tokens`, `total_prompt_tokens`, `total_completion_tokens`, `total_failures`, `total_auth_failures`, `total_rate_limits`.
+- `provider_events` is an append-only audit log of `state_transition`, `cooldown_start`, `cooldown_end`, `test_call`, `test_success`, `test_failure` and `admin_notified`.
+
+Live state is exposed by `GET /api/v1/provider-states`.
+
+### Minimum viable llm.yaml
+
+```yaml
+providers:
+  - name: "deepseek-primary"
+    type: "openai"
+    base_url: "https://api.deepseek.com/v1"
+    api_key: "YOUR_DEEPSEEK_API_KEY"
+    model: "deepseek-chat"
+    max_tokens: 4096
+    temperature: 0.1
+    quality_score: 100
+    enabled: true
+
+execution:
+  sequential: true
+  max_concurrent: 1
+  timeout_seconds: 60
+  max_retries: 2
+  fallback_below_quality_score: 60
+  only_on_ambiguous: true
+```
+
+## Known gaps
+
+- A top-level `deepseek:` block (rate limits, supported model list, `vision_support`, and so on) may appear in a local `llm.yaml`, but `llm.LLMConfig` parses only `providers:` and `execution:`. Extra keys are read by nothing today.
+- `config.LLM` (`sequential`, `max_concurrent`, `timeout_seconds`, `max_retries`) and the whole `config.OpenCV` section are parsed but not consumed. The ffprobe tag cross-check stands in for the intended OpenCV frame check.
+- `scanner.skip_unchanged`, `rescan.full_rescan_hours`, `rescan.detect_changes`, `rescan.state_file` and `logging.*` are parsed but not enforced by the current code paths; change detection always uses the `scan_state` table.
+- `endpoint.type`, `endpoint.port`, `endpoint.timeout_seconds` and `endpoint.max_concurrent_listings` are accepted but SMB roots are the only supported transport, so only `smb://` roots scan successfully.

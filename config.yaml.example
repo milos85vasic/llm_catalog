@@ -8,7 +8,7 @@
 endpoints:
   - id: "synology-home"
     name: "Synology NAS — Movies"
-    type: "smv"                       # smv | ftp | nfs | https | webdav
+    type: "smv"                       # smv (SMB). Roots must start with smb:// — other transports are rejected by the scanner
     root: "smb://synology4.local/data18/Филмови"
     username: "reader"
     password: "CHANGE_ME"
@@ -17,9 +17,9 @@ endpoints:
     port: 445
     timeout_seconds: 30
     max_concurrent_listings: 8
-    enabled: true
-    retry_count: 3
-    retry_delay_seconds: 5
+    enabled: true                     # disabled endpoints are skipped, their data is kept
+    retry_count: 3                    # SMB dial/mount attempts
+    retry_delay_seconds: 5            # fixed sleep between attempts
   - id: "synology-office"
     name: "Synology NAS — Movies (office)"
     type: "smv"
@@ -92,6 +92,9 @@ scanner:
     - ".vtt"
     - ".idx"
     - ".sup"
+  # Parser confidence at or above which the filename result is trusted
+  # without an LLM call. Falls back to 0.7 when unset.
+  metadata_confidence_threshold: 0.7
 
 # ---------------------------------------------------------------------------
 # TMDB (The Movie Database) — primary free movie metadata source
@@ -106,10 +109,13 @@ tmdb:
   enable_omdb_fallback: true
 
 # ---------------------------------------------------------------------------
-# OMDB — secondary free movie metadata source (fallback)
+# OMDB — ratings fallback (the only provider with multi-key rotation)
 # ---------------------------------------------------------------------------
 omdb:
-  api_key: "YOUR_OMDB_API_KEY"
+  # Multiple keys are rotated on 401/403/rate-limit. Prefer this over api_key.
+  api_keys:
+    - "YOUR_OMDB_API_KEY"
+    # - "YOUR_SECOND_OMDB_API_KEY"
   base_url: "https://www.omdbapi.com/"
   timeout_seconds: 15
   rate_limit_per_second: 1
@@ -127,7 +133,7 @@ fanart_tv:
 # Watchmode — streaming availability
 # ---------------------------------------------------------------------------
 watchmode:
-  api_key: "YOUR_WATCHMODE_API_KEY"
+  api_key: "YOUR_WATCHMODE_API_KEY"   # single key only — no api_keys list
   base_url: "https://api.watchmode.com"
   timeout_seconds: 15
   rate_limit_per_second: 1
@@ -153,7 +159,8 @@ simkl:
   rate_limit_per_second: 1
 
 # ---------------------------------------------------------------------------
-# LLM — configurable provider chain, sorted by preference (top first)
+# LLM — client wiring. The provider chain itself lives in llm.yaml.
+# DeepSeek is the primary provider there; see llm.yaml.example.
 # ---------------------------------------------------------------------------
 llm:
   config_path: "./llm.yaml"
@@ -164,7 +171,8 @@ llm:
   only_on_ambiguous: true
 
 # ---------------------------------------------------------------------------
-# OpenCV — deterministic cross-check for ambiguous content
+# OpenCV — parsed but NOT consumed by the current scanner. The pre-LLM
+# cross-check reads ffprobe format tags instead. Keep for forward compatibility.
 # ---------------------------------------------------------------------------
 opencv:
   enabled: true

@@ -5,9 +5,9 @@ This directory contains all documentation, design specs, and operational materia
 | Document | Purpose |
 |----------|---------|
 | `configuration.md` | Full configuration reference for `config.yaml` and `llm.yaml`, including `.example` usage |
-| `architecture.md` | System design, concurrency model, race-condition/deadlock safety, DB schema |
-| `api-integration.md` | TMDB and OMDB API contracts, endpoints used, rate limiting |
-| `operations.md` | Scanning, rescanning, DB reset, recovery, error handling |
+| `architecture.md` | System design, concurrency model, ffprobe analysis pipeline, DB schema, provider state |
+| `api-integration.md` | Every metadata/artwork/streaming provider contract, the enrichment chain order, and the REST API surface |
+| `operations.md` | Scanning, rescanning, DB reset, provider health, recovery, backup, error handling |
 | `superpowers/specs/` | Approved design documents (brainstorming gate) |
 
 All configuration files that contain secrets (`config.yaml`, `llm.yaml`) are **git-ignored**. Committed `.example` templates show the expected shape without credentials.

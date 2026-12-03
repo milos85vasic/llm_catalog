@@ -235,6 +235,11 @@ func (c *Client) IdentifyMovie(prompt string) (*IdentificationResult, error) {
 		return result, nil
 	}
 
+	if lastErr == nil {
+		// Every provider was skipped (cooldown / auth_failed) or returned no
+		// result: there is no underlying error to wrap.
+		return nil, fmt.Errorf("all LLM providers failed: no provider produced a result")
+	}
 	return nil, fmt.Errorf("all LLM providers failed: %w", lastErr)
 }
 
@@ -415,7 +420,9 @@ func (c *Client) postJSON(p ProviderConfig, path string, body interface{}, parse
 		resp, err := c.http.Do(req)
 		if err != nil {
 			lastErr = err
-			time.Sleep(time.Duration(attempt+1) * time.Second)
+			if attempt < maxRetries {
+				time.Sleep(time.Duration(attempt+1) * time.Second)
+			}
 			continue
 		}
 		defer resp.Body.Close()
@@ -428,13 +435,11 @@ func (c *Client) postJSON(p ProviderConfig, path string, body interface{}, parse
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			lastErr = fmt.Errorf("status %d: %s", resp.StatusCode, string(b))
-			// Record provider failure for rate limits and auth errors
-			if resp.StatusCode == 429 || resp.StatusCode == 401 || resp.StatusCode == 403 {
-				if perr := c.recordProviderFailure(p.Name, &resp.StatusCode, resp.Status); perr != nil {
-					slog.Warn("failed to record provider state", "provider", p.Name, "error", perr)
-				}
+			// Provider state (cooldown / auth_failed) is recorded exactly once by the
+			// caller of postJSON; recording here as well double counts every 429/401/403.
+			if attempt < maxRetries {
+				time.Sleep(time.Duration(attempt+1) * time.Second)
 			}
-			time.Sleep(time.Duration(attempt+1) * time.Second)
 			continue
 		}
 

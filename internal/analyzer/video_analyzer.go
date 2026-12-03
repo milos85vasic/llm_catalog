@@ -120,7 +120,7 @@ func AnalyzeVideo(ctx context.Context, share *smb2.Share, filePath string, fileS
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	url, stop, err := serveRemoteFile(share, filePath, fileSize)
+	url, stop, err := ServeMedia(share, filePath, fileSize)
 	if err != nil {
 		return nil, fmt.Errorf("expose %s to ffprobe: %w", filePath, err)
 	}
@@ -187,9 +187,14 @@ func buildAnalysis(output []byte, fileSize int64) (*VideoAnalysis, error) {
 	return analysis, nil
 }
 
-// serveRemoteFile exposes an SMB file over a loopback HTTP server that honours
-// Range requests, returning the URL and a stop function.
-func serveRemoteFile(share *smb2.Share, filePath string, fileSize int64) (string, func(), error) {
+// ServeMedia exposes an SMB file over a loopback HTTP server that honours Range
+// requests, returning the URL and a stop function.
+//
+// Both ffprobe and ffmpeg accept HTTP sources and seek through Range requests, so
+// exposing the remote file this way lets any external tool read exactly the bytes
+// it needs. Nothing is downloaded to disk or buffered in memory, which makes it
+// safe for multi-gigabyte films.
+func ServeMedia(share *smb2.Share, filePath string, fileSize int64) (string, func(), error) {
 	remotePath := smb.NormalizePath(filePath)
 
 	info, err := share.Stat(remotePath)

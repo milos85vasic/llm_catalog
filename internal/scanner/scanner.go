@@ -7,6 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -110,22 +115,18 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 }
 
 func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOnly bool) error {
-	fmt.Fprintf(os.Stderr, "DEBUG scanEndpoint START: id=%s root=%s\n", ep.ID, ep.Root)
 	slog.Info("scanning endpoint", "id", ep.ID, "root", ep.Root)
 
 	if !strings.HasPrefix(ep.Root, "smb://") {
 		return fmt.Errorf("unsupported endpoint type %q: only smb:// roots supported in Phase 1", ep.Type)
 	}
 
-	fmt.Fprintf(os.Stderr, "DEBUG BEFORE ParseShareURL\n")
 	var host string
 	var port int
 	var shareName string
 	var rootDir string
 	var err error
 	host, port, shareName, rootDir, err = smb.ParseShareURL(ep.Root)
-	fmt.Fprintf(os.Stderr, "DEBUG AFTER ParseShareURL: err=%v\n", err)
-	fmt.Fprintf(os.Stderr, "DEBUG parsed URL: host=%s port=%d share=%s dir=%s\n", host, port, shareName, rootDir)
 
 	// Dial SMB using per-endpoint credentials with retry
 	scfg := smb.Config{
@@ -189,16 +190,13 @@ func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOn
 	if startPath == "" {
 		startPath = "."
 	}
-	fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs: startPath=%s depth=%d\n", startPath, depth)
 
 	divDirs, err := collectDivisionDirs(share, startPath, depth)
 	if err != nil {
 		return fmt.Errorf("collect division dirs: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs done: count=%d dirs=%v\n", len(divDirs), divDirs)
 
 	if len(divDirs) <= 1 {
-		fmt.Fprintf(os.Stderr, "DEBUG calling walkDirectory directly: path=%s\n", startPath)
 		return s.walkDirectory(ctx, ep, share, startPath, rescanOnly)
 	}
 
@@ -240,10 +238,8 @@ func (s *Scanner) scanEndpoint(ctx context.Context, ep config.Endpoint, rescanOn
 
 // collectDivisionDirs returns subdirectories at the given depth for root division.
 func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]string, error) {
-	fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs entry: path=%s depth=%d\n", startPath, depth)
 
 	if depth <= 1 {
-		fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs returning single path: %s\n", startPath)
 		return []string{startPath}, nil
 	}
 
@@ -251,7 +247,6 @@ func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(os.Stderr, "DEBUG collectDivisionDirs listed: path=%s entries=%d\n", startPath, len(entries))
 
 	var dirs []string
 	for _, e := range entries {
@@ -273,12 +268,8 @@ func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]stri
 }
 
 func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, share *smb2.Share, dirPath string, rescanOnly bool) error {
-	fmt.Fprintf(os.Stderr, "DEBUG walkDirectory ENTRY: path=%s\n", dirPath)
-	slog.Info("DEBUG walkDirectory: listing", "path", dirPath)
 
 	entries, err := smb.ListDir(share, dirPath)
-	fmt.Fprintf(os.Stderr, "DEBUG walkDirectory LISTED: path=%s count=%d err=%v\n", dirPath, len(entries), err)
-	slog.Info("DEBUG walkDirectory: listed", "path", dirPath, "count", len(entries), "err", err)
 	if err != nil {
 		slog.Warn("failed to list directory", "path", dirPath, "error", err)
 		return nil // skip unreadable dirs, continue
@@ -291,7 +282,6 @@ func (s *Scanner) walkDirectory(ctx context.Context, ep config.Endpoint, share *
 		}
 
 		fullPath := filepath.Join(dirPath, entry.Name)
-		fmt.Fprintf(os.Stderr, "DEBUG entry: path=%s isDir=%v size=%d\n", fullPath, entry.IsDir, entry.Size)
 
 		if entry.IsDir {
 			if err := s.walkDirectory(ctx, ep, share, fullPath, rescanOnly); err != nil {
@@ -482,21 +472,17 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	}
 
 	if s.cfg.Assets.GenerateVideoThumbnails {
-		// Skip frame extraction for very large files (> 500 MB) to avoid
-		// downloading entire movies over SMB just for thumbnails.
-		if fileSize > 500*1024*1024 {
-			slog.Warn("skipping frame extraction for large file", "path", filePath, "size", fileSize)
+		// ffmpeg reads the film through the loopback Range server, so frames are
+		// extracted without downloading the file or buffering it in memory. This
+		// is why no size guard is needed here any more.
+		mediaURL, stopMedia, serveErr := analyzer.ServeMedia(share, filePath, fileSize)
+		if serveErr != nil {
+			slog.Warn("expose video for frame extraction failed", "path", filePath, "error", serveErr)
 		} else {
-			// Download video locally for ffmpeg (SMB paths aren't accessible to ffmpeg)
-			localVideoPath, dlErr := s.downloadToTemp(share, filePath)
-			if dlErr != nil {
-				slog.Warn("video download for frame extraction failed", "path", filePath, "error", dlErr)
-			} else {
-				defer os.Remove(localVideoPath)
-				framePaths, err = s.ast.GenerateFrames(int(movieID), localVideoPath)
-				if err != nil {
-					slog.Warn("frame generation failed", "path", filePath, "error", err)
-				}
+			framePaths, err = s.ast.GenerateFrames(int(movieID), mediaURL)
+			stopMedia()
+			if err != nil {
+				slog.Warn("frame generation failed", "path", filePath, "error", err)
 			}
 		}
 	}
@@ -550,21 +536,8 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		}
 	}
 
-	// Track cover asset in assets table
-	if coverPath != "" {
-		if err := db.InsertAssetTx(tx, movieID, "cover", coverPath, 0, 0, 0); err != nil {
-			slog.Warn("cover asset insert failed", "movie", movie.CanonicalTitle, "error", err)
-		}
-	}
-	for _, fp := range framePaths {
-		if fp != "" {
-			if err := db.InsertAssetTx(tx, movieID, "frame", fp, 0, 0, 0); err != nil {
-				slog.Warn("frame asset insert failed", "movie", movie.CanonicalTitle, "error", err)
-			}
-		}
-	}
-
-	// Insert version row within same transaction (needs versionID before subtitles)
+	// Insert version row within same transaction (needs versionID before assets/subtitles).
+	// Assets reference movie_versions(id), so they cannot be inserted before this.
 	versionRow := db.VersionRow{
 		MovieID:           movieID,
 		EndpointID:        ep.ID,
@@ -621,6 +594,11 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		if err := insertStreamsTx(tx, versionID, analysis); err != nil {
 			slog.Warn("video stream insert failed", "path", filePath, "error", err)
 		}
+	}
+
+	// Record generated assets against the version they belong to.
+	if err := insertAssetsTx(tx, versionID, coverPath, thumbLow, thumbHigh, framePaths); err != nil {
+		slog.Warn("asset tracking failed", "path", filePath, "error", err)
 	}
 
 	// Insert subtitle rows linking to version and movie
@@ -705,28 +683,81 @@ func (s *Scanner) computeFingerprint(share *smb2.Share, filePath string, fileSiz
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// downloadToTemp downloads a file from SMB to a temporary local path.
-func (s *Scanner) downloadToTemp(share *smb2.Share, filePath string) (string, error) {
-	data, err := smb.ReadFile(share, filePath)
-	if err != nil {
-		return "", fmt.Errorf("read file: %w", err)
+// detectFromFilename removed — replaced by parser.ParseFilename which strips quality/release-group metadata.
+
+// insertAssetsTx records the generated assets for a version.
+//
+// The assets table references movie_versions(id) through a NOT NULL foreign key,
+// so this must run after InsertVersionTx has produced the version ID. Passing a
+// movie ID here silently violates the constraint and loses every asset row.
+func insertAssetsTx(tx *sql.Tx, versionID int64, coverPath, thumbLow, thumbHigh string, framePaths []string) error {
+	type asset struct {
+		typ  string
+		path string
 	}
 
-	base := filepath.Base(filePath)
-	ext := filepath.Ext(base)
-	tmpFile, err := os.CreateTemp("", "catalog-*"+ext)
-	if err != nil {
-		return "", fmt.Errorf("create temp: %w", err)
+	assets := make([]asset, 0, 3+len(framePaths))
+	if coverPath != "" {
+		assets = append(assets, asset{typ: "cover", path: coverPath})
 	}
-	defer tmpFile.Close()
+	if thumbLow != "" {
+		assets = append(assets, asset{typ: "thumbnail_low", path: thumbLow})
+	}
+	if thumbHigh != "" {
+		assets = append(assets, asset{typ: "thumbnail_high", path: thumbHigh})
+	}
+	for _, fp := range framePaths {
+		if fp != "" {
+			assets = append(assets, asset{typ: "frame", path: fp})
+		}
+	}
 
-	if _, err := tmpFile.Write(data); err != nil {
-		return "", fmt.Errorf("write temp: %w", err)
+	for _, a := range assets {
+		width, height, size, sum, err := describeAsset(a.path)
+		if err != nil {
+			return fmt.Errorf("describe %s asset %q: %w", a.typ, a.path, err)
+		}
+		if err := db.InsertAssetTx(tx, versionID, a.typ, a.path, width, height, size, sum); err != nil {
+			return fmt.Errorf("insert %s asset %q: %w", a.typ, a.path, err)
+		}
 	}
-	return tmpFile.Name(), nil
+	return nil
 }
 
-// detectFromFilename removed — replaced by parser.ParseFilename which strips quality/release-group metadata.
+// describeAsset measures a generated asset on disk: pixel dimensions (when the
+// file is a decodable image), byte size, and SHA256 of its contents.
+func describeAsset(path string) (width, height, size int, sha256Hex string, err error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, 0, 0, "", fmt.Errorf("stat: %w", err)
+	}
+	if info.IsDir() {
+		return 0, 0, 0, "", fmt.Errorf("%s is a directory", path)
+	}
+	size = int(info.Size())
+
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, 0, "", fmt.Errorf("open: %w", err)
+	}
+	defer f.Close()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return 0, 0, 0, "", fmt.Errorf("hash: %w", err)
+	}
+	sha256Hex = hex.EncodeToString(h.Sum(nil))
+
+	// Dimensions are best-effort: frames may be encoded in formats the standard
+	// library cannot decode, in which case size and hash still identify the file.
+	if _, err := f.Seek(0, io.SeekStart); err == nil {
+		if cfg, _, decErr := image.DecodeConfig(f); decErr == nil {
+			width, height = cfg.Width, cfg.Height
+		}
+	}
+
+	return width, height, size, sha256Hex, nil
+}
 
 // audioTracksJSON serialises audio stream descriptions for the version row.
 func audioTracksJSON(streams []analyzer.StreamInfo) string {
