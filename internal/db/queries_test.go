@@ -91,7 +91,7 @@ func TestUpsertMovieTx_Insert(t *testing.T) {
 		Actors:              "Actor One, Actor Two",
 		ScoreIMDB:           7.5,
 		ScoreRottenTomatoes: 75,
-		ScoreMetacritic:   65,
+		ScoreMetacritic:     65,
 		Runtime:             120,
 		TotalVersions:       1,
 	}
@@ -297,16 +297,16 @@ func TestGetProcessingStatus(t *testing.T) {
 	}
 
 	versionRow := VersionRow{
-		MovieID:           movieID,
-		EndpointID:        "synology-home",
-		DirectoryPath:     "/Филмови/Домаћи/The Gate (2023)",
-		FilePath:          "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-		RemoteURL:         "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-		Quality:           "1080p",
-		QualityLabel:      "1080p WEB-DL",
-		QualityScore:      85,
-		Fingerprint:       "abc123",
-		ProcessingStatus:  "complete",
+		MovieID:          movieID,
+		EndpointID:       "synology-home",
+		DirectoryPath:    "/Филмови/Домаћи/The Gate (2023)",
+		FilePath:         "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+		RemoteURL:        "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+		Quality:          "1080p",
+		QualityLabel:     "1080p WEB-DL",
+		QualityScore:     85,
+		Fingerprint:      "abc123",
+		ProcessingStatus: "complete",
 	}
 
 	_, err = InsertVersionTx(tx, versionRow)
@@ -368,16 +368,16 @@ func TestUpdateProcessingStatus(t *testing.T) {
 	}
 
 	versionRow := VersionRow{
-		MovieID:           movieID,
-		EndpointID:        "synology-home",
-		DirectoryPath:     "/Филмови/Домаћи/The Gate (2023)",
-		FilePath:          "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-		RemoteURL:         "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-		Quality:           "1080p",
-		QualityLabel:      "1080p WEB-DL",
-		QualityScore:      85,
-		Fingerprint:       "abc123",
-		ProcessingStatus:  "pending",
+		MovieID:          movieID,
+		EndpointID:       "synology-home",
+		DirectoryPath:    "/Филмови/Домаћи/The Gate (2023)",
+		FilePath:         "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+		RemoteURL:        "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+		Quality:          "1080p",
+		QualityLabel:     "1080p WEB-DL",
+		QualityScore:     85,
+		Fingerprint:      "abc123",
+		ProcessingStatus: "pending",
 	}
 
 	versionID, err := InsertVersionTx(tx, versionRow)
@@ -518,15 +518,15 @@ func TestCountVersionsByMovie(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		versionRow := VersionRow{
-			MovieID:         movieID,
-			EndpointID:      "synology-home",
-			DirectoryPath:   "/Филмови/Домаћи/The Gate (2023)",
-			FilePath:        "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-			RemoteURL:       "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-			Quality:         "1080p",
-			QualityLabel:    "1080p WEB-DL",
-			QualityScore:    85,
-			Fingerprint:     "abc123",
+			MovieID:       movieID,
+			EndpointID:    "synology-home",
+			DirectoryPath: "/Филмови/Домаћи/The Gate (2023)",
+			FilePath:      "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+			RemoteURL:     "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+			Quality:       "1080p",
+			QualityLabel:  "1080p WEB-DL",
+			QualityScore:  85,
+			Fingerprint:   "abc123",
 		}
 		_, err = InsertVersionTx(tx, versionRow)
 		if err != nil {

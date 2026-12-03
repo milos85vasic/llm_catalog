@@ -16,11 +16,11 @@ import (
 
 func TestNewOMDBClient(t *testing.T) {
 	cfg := config.OMDB{
-		APIKeys:             []string{"key1", "key2"},
-		APIKey:              "single_key",
-		BaseURL:             "https://www.omdbapi.com/",
-		TimeoutSeconds:      15,
-		RateLimitPerSecond:  1,
+		APIKeys:            []string{"key1", "key2"},
+		APIKey:             "single_key",
+		BaseURL:            "https://www.omdbapi.com/",
+		TimeoutSeconds:     15,
+		RateLimitPerSecond: 1,
 	}
 
 	client := NewOMDBClient(cfg)
@@ -37,10 +37,10 @@ func TestNewOMDBClient(t *testing.T) {
 
 func TestOMDBClient_NewOMDBClient_SingleKey(t *testing.T) {
 	cfg := config.OMDB{
-		APIKey:              "single_key",
-		BaseURL:             "https://www.omdbapi.com/",
-		TimeoutSeconds:      15,
-		RateLimitPerSecond:  1,
+		APIKey:             "single_key",
+		BaseURL:            "https://www.omdbapi.com/",
+		TimeoutSeconds:     15,
+		RateLimitPerSecond: 1,
 	}
 
 	client := NewOMDBClient(cfg)
@@ -71,26 +71,26 @@ func TestOMDBClient_SearchMovieByTitle_Success(t *testing.T) {
 		}
 
 		resp := map[string]interface{}{
-			"Title":           "The Gate",
-			"Year":            "1987",
-			"Rated":           "R",
-			"Released":        "08 May 1987",
-			"Runtime":         "85 min",
-			"Genre":           "Horror, Sci-Fi",
-			"Director":        "Tibor Takács",
-			"Writer":          "Michael Nankin",
-			"Actors":          "Stephen Dorff, Christa Denton",
-			"Plot":            "A young boy accidentally unleashes a horde of demons from a hole in his backyard.",
-			"Language":        "English",
-			"Country":         "USA",
-			"Awards":          "N/A",
-			"Poster":          "https://m.media-amazon.com/images/M/poster.jpg",
+			"Title":    "The Gate",
+			"Year":     "1987",
+			"Rated":    "R",
+			"Released": "08 May 1987",
+			"Runtime":  "85 min",
+			"Genre":    "Horror, Sci-Fi",
+			"Director": "Tibor Takács",
+			"Writer":   "Michael Nankin",
+			"Actors":   "Stephen Dorff, Christa Denton",
+			"Plot":     "A young boy accidentally unleashes a horde of demons from a hole in his backyard.",
+			"Language": "English",
+			"Country":  "USA",
+			"Awards":   "N/A",
+			"Poster":   "https://m.media-amazon.com/images/M/poster.jpg",
 			"Ratings": []map[string]string{
 				{"Source": "Internet Movie Database", "Value": "5.8/10"},
 				{"Source": "Rotten Tomatoes", "Value": "47%"},
 				{"Source": "Metacritic", "Value": "54/100"},
 			},
-			"Metascore": "54",
+			"Metascore":  "54",
 			"imdbRating": "5.8",
 			"imdbVotes":  "14231",
 			"imdbID":     "tt0093103",
@@ -107,9 +107,9 @@ func TestOMDBClient_SearchMovieByTitle_Success(t *testing.T) {
 	defer server.Close()
 
 	cfg := config.OMDB{
-		APIKeys:          []string{"test_key"},
-		BaseURL:          server.URL,
-		TimeoutSeconds:   15,
+		APIKeys:            []string{"test_key"},
+		BaseURL:            server.URL,
+		TimeoutSeconds:     15,
 		RateLimitPerSecond: 1,
 	}
 	client := NewOMDBClient(cfg)
@@ -163,9 +163,9 @@ func TestOMDBClient_SearchMovie_NotFound(t *testing.T) {
 	defer server.Close()
 
 	cfg := config.OMDB{
-		APIKeys:          []string{"test_key"},
-		BaseURL:          server.URL,
-		TimeoutSeconds:   15,
+		APIKeys:            []string{"test_key"},
+		BaseURL:            server.URL,
+		TimeoutSeconds:     15,
 		RateLimitPerSecond: 1,
 	}
 	client := NewOMDBClient(cfg)
@@ -190,26 +190,26 @@ func TestOMDBClient_SearchByIMDBID(t *testing.T) {
 		}
 
 		resp := map[string]interface{}{
-			"Title":           "The Gate",
-			"Year":            "1987",
-			"Rated":           "R",
-			"Released":        "08 May 1987",
-			"Runtime":         "85 min",
-			"Genre":           "Horror, Sci-Fi",
-			"Director":        "Tibor Takács",
-			"Writer":          "Michael Nankin",
-			"Actors":          "Stephen Dorff, Christa Denton",
-			"Plot":            "A young boy accidentally unleashes a horde of demons from a hole in his backyard.",
-			"Language":        "English",
-			"Country":         "USA",
-			"Awards":          "N/A",
-			"Poster":          "https://m.media-amazon.com/images/M/poster.jpg",
+			"Title":    "The Gate",
+			"Year":     "1987",
+			"Rated":    "R",
+			"Released": "08 May 1987",
+			"Runtime":  "85 min",
+			"Genre":    "Horror, Sci-Fi",
+			"Director": "Tibor Takács",
+			"Writer":   "Michael Nankin",
+			"Actors":   "Stephen Dorff, Christa Denton",
+			"Plot":     "A young boy accidentally unleashes a horde of demons from a hole in his backyard.",
+			"Language": "English",
+			"Country":  "USA",
+			"Awards":   "N/A",
+			"Poster":   "https://m.media-amazon.com/images/M/poster.jpg",
 			"Ratings": []map[string]string{
 				{"Source": "Internet Movie Database", "Value": "5.8/10"},
 				{"Source": "Rotten Tomatoes", "Value": "47%"},
 				{"Source": "Metacritic", "Value": "54/100"},
 			},
-			"Metascore": "54",
+			"Metascore":  "54",
 			"imdbRating": "5.8",
 			"imdbVotes":  "14231",
 			"imdbID":     "tt0093103",
@@ -226,9 +226,9 @@ func TestOMDBClient_SearchByIMDBID(t *testing.T) {
 	defer server.Close()
 
 	cfg := config.OMDB{
-		APIKeys:          []string{"test_key"},
-		BaseURL:          server.URL,
-		TimeoutSeconds:   15,
+		APIKeys:            []string{"test_key"},
+		BaseURL:            server.URL,
+		TimeoutSeconds:     15,
 		RateLimitPerSecond: 1,
 	}
 	client := NewOMDBClient(cfg)
@@ -251,28 +251,28 @@ func TestOMDBClient_SearchByIMDBID(t *testing.T) {
 
 func TestOMDBResponse_ToMovie(t *testing.T) {
 	omdbResp := &OMDBResponse{
-		Title:      "The Gate",
-		Year:       "1987",
-		Rated:      "R",
-		Released:   "08 May 1987",
-		Runtime:    "85 min",
-		Genre:      "Horror, Sci-Fi",
-		Director:   "Tibor Takács",
-		Writer:     "Michael Nankin",
-		Actors:     "Stephen Dorff, Christa Denton",
-		Plot:       "A young boy accidentally unleashes a horde of demons from a hole in his backyard.",
-		Language:   "English",
-		Country:    "USA",
-		Awards:     "N/A",
-		Poster:     "https://m.media-amazon.com/images/M/poster.jpg",
+		Title:    "The Gate",
+		Year:     "1987",
+		Rated:    "R",
+		Released: "08 May 1987",
+		Runtime:  "85 min",
+		Genre:    "Horror, Sci-Fi",
+		Director: "Tibor Takács",
+		Writer:   "Michael Nankin",
+		Actors:   "Stephen Dorff, Christa Denton",
+		Plot:     "A young boy accidentally unleashes a horde of demons from a hole in his backyard.",
+		Language: "English",
+		Country:  "USA",
+		Awards:   "N/A",
+		Poster:   "https://m.media-amazon.com/images/M/poster.jpg",
 		Ratings: []OMDBRating{
 			{Source: "Internet Movie Database", Value: "5.8/10"},
 			{Source: "Rotten Tomatoes", Value: "47%"},
 			{Source: "Metacritic", Value: "54/100"},
 		},
-		Metascore: "54",
+		Metascore:  "54",
 		ImdbRating: "5.8",
-		ImdbVotes: "14231",
+		ImdbVotes:  "14231",
 		ImdbID:     "tt0093103",
 		Type:       "movie",
 		DVD:        "21 Sep 1999",

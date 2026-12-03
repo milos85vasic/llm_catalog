@@ -128,7 +128,7 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 				return m, nil
 			}
 			e.logger.Warn("OMDB result failed validation", "title", title)
-		lastErr = fmt.Errorf("omdb validation failed for %q", title)
+			lastErr = fmt.Errorf("omdb validation failed for %q", title)
 		}
 	}
 

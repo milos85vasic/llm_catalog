@@ -64,8 +64,8 @@ func TestTMDBClient_SearchMovie_Success(t *testing.T) {
 		}
 
 		resp := map[string]interface{}{
-			"page":         1,
-			"total_pages":  1,
+			"page":          1,
+			"total_pages":   1,
 			"total_results": 1,
 			"results": []map[string]interface{}{
 				{
@@ -129,10 +129,10 @@ func TestTMDBClient_SearchMovie_Success(t *testing.T) {
 func TestTMDBClient_SearchMovie_NoResults(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]interface{}{
-			"page":         1,
-			"total_pages":  0,
+			"page":          1,
+			"total_pages":   0,
 			"total_results": 0,
-			"results":      []map[string]interface{}{},
+			"results":       []map[string]interface{}{},
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(resp)
@@ -190,11 +190,11 @@ func TestTMDBClient_GetMovieDetails(t *testing.T) {
 			"spoken_languages": []map[string]interface{}{
 				{"iso_639_1": "en", "name": "English", "english_name": "English"},
 			},
-			"status":               "Released",
-			"tagline":              "He opened the gate to hell.",
-			"budget":               3000000,
-			"revenue":              12543234,
-			"homepage":             "http://www.thegatemovie.com",
+			"status":   "Released",
+			"tagline":  "He opened the gate to hell.",
+			"budget":   3000000,
+			"revenue":  12543234,
+			"homepage": "http://www.thegatemovie.com",
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(resp)
@@ -505,9 +505,9 @@ func TestEnricher_tmdbDetailsToMovie(t *testing.T) {
 			VoteCount:        452,
 			OriginalLanguage: "en",
 		},
-		IMDBID:   "tt0093103",
-		Runtime:  85,
-		Tagline:  "He opened the gate to hell.",
+		IMDBID:  "tt0093103",
+		Runtime: 85,
+		Tagline: "He opened the gate to hell.",
 		Genres: []TMDBGenre{
 			{ID: 27, Name: "Horror"},
 			{ID: 878, Name: "Science Fiction"},

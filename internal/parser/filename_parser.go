@@ -126,17 +126,27 @@ var metadataTokens = map[string]bool{
 	"RUSSIAN": true, "RUS": true, "ENG": true, "ENGLISH": true,
 	"SUBBED": true, "SUBS": true,
 	"GROUP": true, "GRP": true,
-	"YTS": true, "YIFY": true, "AG": true, "MX": true, "LT": true,
+	"YTS": true, "YIFY": true, "AG": true, "MX": true, "LT": true, "AM": true,
 	"GALAXYRG": true, "EVOLVE": true, "SPARKS": true, "NTB": true, "NTG": true,
 	"DEFLATE": true, "EPSILON": true, "FRAMESTOR": true, "QMAN": true,
 	"TAYTO": true, "CTRLHD": true, "DON": true, "HI10": true, "UHDBITS": true,
 	"PART": true, "1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
 }
 
-// Known release groups (common ones)
+// Additional metadata pattern detectors (regex-based, checked in first pass)
+var metadataPatterns = []*regexp.Regexp{
+	// File size: 1600MB, 1400MB, 4.7GB, etc.
+	regexp.MustCompile(`(?i)^\d+(\.\d+)?(mb|gb)$`),
+	// Bit depth: 10BIT, 12BIT, 8BIT
+	regexp.MustCompile(`(?i)^\d+BIT$`),
+	// Audio variants: AAC5, AAC2, DDP2, etc.
+	regexp.MustCompile(`(?i)^(AAC|DDP|DD)(\d)$`),
+	// Standalone codec parts: H (from H.264), 264, 265
+	regexp.MustCompile(`^(H|264|265|X264|X265|HEVC|AVC)$`),
+}
 var releaseGroups = map[string]bool{
-	"YTS": true, "YIFY": true, "YTS.AG": true, "YTS.MX": true, "YTS.LT": true,
-	"AG": true, "MX": true, "LT": true,
+	"YTS": true, "YIFY": true, "YTS.AG": true, "YTS.MX": true, "YTS.LT": true, "YTS.AM": true,
+	"AG": true, "MX": true, "LT": true, "AM": true,
 	"GALAXYRG": true, "EVOLVE": true, "EVO": true, "SPARKS": true, "NTB": true, "NTG": true,
 	"DEFLATE": true, "EPSILON": true, "FRAMESTOR": true, "QMAN": true,
 	"TAYTO": true, "CTRLHD": true, "DON": true, "HI10": true, "UHDBITS": true,
@@ -305,6 +315,16 @@ func ParseFilename(filename, dirPath string) ParsedFilename {
 		if metadataTokens[upper] {
 			isMetadata[i] = true
 		}
+
+		// Check metadata patterns (size, bit depth, audio variants, codec parts)
+		if !isMetadata[i] {
+			for _, re := range metadataPatterns {
+				if re.MatchString(part) {
+					isMetadata[i] = true
+					break
+				}
+			}
+		}
 	}
 
 	// Special handling: "WEB" + "DL" = "WEB-DL"
@@ -382,6 +402,27 @@ func ParseFilename(filename, dirPath string) ParsedFilename {
 				isMetadata[i] = true
 				continue
 			}
+		}
+	}
+
+	// Context-aware digit restoration: a digit marked as metadata that is
+	// adjacent to title words is likely part of the title (e.g., "Gate 2",
+	// "Movie 1"), not a standalone part number.
+	for i, part := range parts {
+		if !isMetadata[i] {
+			continue
+		}
+		if len(part) != 1 {
+			continue
+		}
+		_, isDigit := part[0] >= '0' && part[0] <= '9', true
+		if !isDigit {
+			continue
+		}
+		leftTitle := i > 0 && !isMetadata[i-1]
+		rightTitle := i < len(parts)-1 && !isMetadata[i+1]
+		if leftTitle || rightTitle {
+			isMetadata[i] = false
 		}
 	}
 
