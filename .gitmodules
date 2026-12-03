@@ -1,0 +1,3 @@
+[submodule "submodules/constitution"]
+	path = submodules/constitution
+	url = /home/milosvasic/Projects/constitution
