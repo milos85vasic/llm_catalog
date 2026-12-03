@@ -281,8 +281,9 @@ func InsertSubtitleVersionMatchTx(tx *sql.Tx, subtitleID, versionID int64, confi
 // GetSubtitlesByVersion returns all subtitles matched to a specific version.
 func GetSubtitlesByVersion(database *sql.DB, versionID int64) ([]SubtitleRow, error) {
 	rows, err := database.Query(`
-		SELECT s.id, s.version_id, s.movie_id, s.language, s.path, s.format, s.created_at,
-		       svm.match_confidence, svm.match_reason
+		SELECT s.id, s.version_id, s.movie_id, COALESCE(s.language, ''), COALESCE(s.path, ''),
+		       COALESCE(s.format, ''), s.created_at,
+		       COALESCE(svm.match_confidence, 0), COALESCE(svm.match_reason, '')
 		FROM subtitles s
 		LEFT JOIN subtitle_version_matches svm ON svm.subtitle_id = s.id AND svm.version_id = ?
 		WHERE s.version_id = ?
@@ -307,8 +308,9 @@ func GetSubtitlesByVersion(database *sql.DB, versionID int64) ([]SubtitleRow, er
 // GetSubtitlesByMovie returns all subtitles associated with any version of a movie.
 func GetSubtitlesByMovie(database *sql.DB, movieID int64) ([]SubtitleRow, error) {
 	rows, err := database.Query(`
-		SELECT DISTINCT s.id, s.version_id, s.movie_id, s.language, s.path, s.format, s.created_at,
-		       svm.match_confidence, svm.match_reason
+		SELECT DISTINCT s.id, s.version_id, s.movie_id, COALESCE(s.language, ''), COALESCE(s.path, ''),
+		       COALESCE(s.format, ''), s.created_at,
+		       COALESCE(svm.match_confidence, 0), COALESCE(svm.match_reason, '')
 		FROM subtitles s
 		JOIN movie_versions mv ON mv.id = s.version_id
 		LEFT JOIN subtitle_version_matches svm ON svm.subtitle_id = s.id
@@ -485,7 +487,7 @@ func CountByFingerprint(database *sql.DB, fingerprint string) (int, error) {
 func GetProcessingStatus(database *sql.DB, filePath string) (string, error) {
 	var status string
 	err := database.QueryRow(
-		`SELECT processing_status FROM movie_versions WHERE file_path = ? ORDER BY id DESC LIMIT 1`,
+		`SELECT COALESCE(processing_status, '') FROM movie_versions WHERE file_path = ? ORDER BY id DESC LIMIT 1`,
 		filePath,
 	).Scan(&status)
 	if err == sql.ErrNoRows {
@@ -501,7 +503,7 @@ func GetProcessingStatus(database *sql.DB, filePath string) (string, error) {
 func GetProcessingStatusByFingerprint(database *sql.DB, fingerprint string) (string, error) {
 	var status string
 	err := database.QueryRow(
-		`SELECT processing_status FROM movie_versions WHERE fingerprint = ? ORDER BY id DESC LIMIT 1`,
+		`SELECT COALESCE(processing_status, '') FROM movie_versions WHERE fingerprint = ? ORDER BY id DESC LIMIT 1`,
 		fingerprint,
 	).Scan(&status)
 	if err == sql.ErrNoRows {

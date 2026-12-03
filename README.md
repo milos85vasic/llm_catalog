@@ -19,12 +19,12 @@ llm_catalog/
 ├── catalog               # Built CLI binary at repo root (git-ignored)
 ├── bin/catalog           # Optional build output location (git-ignored)
 ├── bin/api               # Optional build output location (git-ignored)
-├── assets/               # Covers, thumbnails, frames (git-ignored, regenerated locally)
+├── assets/               # In-repo placeholder only (`assets/.gitkeep`); runtime artwork goes to <storage.base_dir>/assets
 │   ├── covers/
 │   ├── thumbnails/
 │   └── frames/
-├── data/                 # SQLite database (git-ignored)
-├── logs/                 # Log files (git-ignored)
+├── data/                 # Legacy in-repo DB location (git-ignored); runtime DB defaults to <storage.base_dir>/data
+├── logs/                 # Legacy in-repo log dir (git-ignored)
 ├── docs/                 # Full documentation
 │   ├── README.md
 │   ├── configuration.md
@@ -147,6 +147,10 @@ go build -o bin/catalog ./cmd/catalog
 
 # Show version
 ./catalog-scan version
+
+# Print the resolved storage paths (database, assets, temp, logs, state)
+# The wrapper does not expose this one — call the binary directly.
+./catalog paths
 ```
 
 Both binaries read `config.yaml` from the current working directory, so run them from the repository root.
@@ -166,24 +170,29 @@ go build -o bin/api-legacy ./cmd/api
 
 ### 4. Verify
 
+The database lives under `storage.base_dir` (default `/mnt/DATA7TB/llm_catalog`) and **not** in the repository. Ask the binary where it is instead of assuming:
+
 ```bash
+# Resolve the catalogue DB path the running config actually uses
+DB=$(./catalog paths | sed -n 's/^CATALOG_DB_PATH=//p')
+
 # Query the catalogue
-sqlite3 data/movie_catalog.sqlite "SELECT * FROM movies LIMIT 10;"
+sqlite3 "$DB" "SELECT * FROM movies LIMIT 10;"
 
 # Check version count per movie
-sqlite3 data/movie_catalog.sqlite "SELECT canonical_title, total_versions FROM movies ORDER BY total_versions DESC;"
+sqlite3 "$DB" "SELECT canonical_title, total_versions FROM movies ORDER BY total_versions DESC;"
 
 # Check processing status
-sqlite3 data/movie_catalog.sqlite "SELECT processing_status, COUNT(*) FROM movie_versions GROUP BY processing_status;"
+sqlite3 "$DB" "SELECT processing_status, COUNT(*) FROM movie_versions GROUP BY processing_status;"
 
 # Check ffprobe analysis coverage
-sqlite3 data/movie_catalog.sqlite "SELECT COUNT(*) FROM movie_versions WHERE analyzed_at IS NOT NULL AND analyzed_at != '';"
+sqlite3 "$DB" "SELECT COUNT(*) FROM movie_versions WHERE analyzed_at IS NOT NULL AND analyzed_at != '';"
 
 # Check per-stream rows
-sqlite3 data/movie_catalog.sqlite "SELECT stream_type, COUNT(*) FROM video_streams GROUP BY stream_type;"
+sqlite3 "$DB" "SELECT stream_type, COUNT(*) FROM video_streams GROUP BY stream_type;"
 
 # Audit video streams by language and codec
-sqlite3 data/movie_catalog.sqlite "SELECT language, codec_name, COUNT(*) FROM video_streams WHERE stream_type='audio' GROUP BY 1,2 ORDER BY 3 DESC;"
+sqlite3 "$DB" "SELECT language, codec_name, COUNT(*) FROM video_streams WHERE stream_type='audio' GROUP BY 1,2 ORDER BY 3 DESC;"
 ```
 
 ## CLI Reference
@@ -196,10 +205,13 @@ sqlite3 data/movie_catalog.sqlite "SELECT language, codec_name, COUNT(*) FROM vi
 | `rescan` | `./catalog-scan rescan` | Same walk, but skips a file whose fingerprint matches `scan_state` **and** whose version is `processing_status = 'complete'`. Also skips fingerprints already catalogued complete elsewhere |
 | `reset-db` | `./catalog-scan reset-db` | Deletes all rows from all ten tables in one transaction (child tables first). Files under `assets/` are left on disk |
 | `status` | `./catalog-scan status` | Prints movie count, version count, configured endpoint count and one line per endpoint. No DB writes |
+| `paths` | `./catalog paths` | Prints the **resolved** storage locations as shell-friendly `KEY=value` lines: `CATALOG_DB_PATH`, `CATALOG_ASSETS_ROOT`, `CATALOG_TEMP_DIR`, `CATALOG_LOGS_DIR`, `CATALOG_STATE_FILE`, `CATALOG_STORAGE_BASE`. Non-fatal storage warnings go to stderr. The wrapper has no `paths` command — call `./catalog` directly |
 | `version` | `./catalog-scan version` | Prints `llm-catalog v0.1.0 (Phase 1)` |
 | — | `./catalog-scan help` | Wrapper-only usage text |
 
 Running `catalog` with no argument (or an unknown command) prints usage and exits non-zero. There is no `serve`/`api` subcommand: the API is a separate binary.
+
+`catalog paths` is the supported way for scripts to locate the storage it actually uses — nothing needs to assume `./data/`. `test_phase1.sh` calls it and reads `CATALOG_DB_PATH`, `CATALOG_ASSETS_ROOT`, `CATALOG_TEMP_DIR` and `CATALOG_LOGS_DIR` out of the output, so the suite operates on the real database rather than a guessed path. See [docs/operations.md](docs/operations.md#resolving-storage-paths-catalog-paths).
 
 ## Video Analysis
 

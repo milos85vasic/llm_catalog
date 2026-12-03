@@ -1,0 +1,11 @@
+{
+  "ignore": [
+    "submodules/**",
+    "assets/**",
+    "data/**",
+    "logs/**",
+    "*.sqlite",
+    "*.sqlite-wal",
+    "*.sqlite-shm"
+  ]
+}

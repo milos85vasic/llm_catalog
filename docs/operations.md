@@ -17,6 +17,10 @@
 # Show catalogue summary
 ./catalog-scan status
 
+# Print the resolved storage paths (database, assets, temp, logs, state, base).
+# The wrapper has no `paths` command — call the binary directly.
+./catalog paths
+
 # Show version
 ./catalog-scan version
 
@@ -27,6 +31,8 @@
 The same commands work directly: `./catalog scan`, or via `go run ./cmd/catalog scan`. Each command loads `config.yaml` from the current working directory, so run it from the repository root.
 
 `status` prints movie count, version count, the number of configured endpoints and one line per endpoint (`id`, `type`, `root`). It prints all configured endpoints, including disabled ones.
+
+`paths` prints the storage the binary actually resolved — see [Resolving storage paths](#resolving-storage-paths-catalog-paths).
 
 ## API Server
 
@@ -196,6 +202,29 @@ The tool never downloads or buffers a complete film. Video is **streamed** to `f
 
 Everything in `assets/` is **regenerable** — cover art is re-downloadable from TMDB/Fanart.tv and frames can be re-extracted — so the whole `assets/` tree is safe to delete to reclaim space. Only `<base_dir>/data/movie_catalog.sqlite` is irreplaceable (losing it means a full rescan, not lost media).
 
+### Resolving storage paths (`catalog paths`)
+
+Storage is configurable, so no script should assume `./data/`. `catalog paths` loads `config.yaml`, applies the same precedence rules as every other command, and prints the resolved locations as shell-friendly `KEY=value` lines on stdout:
+
+```bash
+$ ./catalog paths
+CATALOG_DB_PATH=/mnt/DATA7TB/llm_catalog/data/movie_catalog.sqlite
+CATALOG_ASSETS_ROOT=/mnt/DATA7TB/llm_catalog/assets
+CATALOG_TEMP_DIR=/mnt/DATA7TB/llm_catalog/tmp
+CATALOG_LOGS_DIR=/mnt/DATA7TB/llm_catalog/logs
+CATALOG_STATE_FILE=/mnt/DATA7TB/llm_catalog/state/scan_state.json
+CATALOG_STORAGE_BASE=/mnt/DATA7TB/llm_catalog
+```
+
+The values are absolute and fully defaulted. Any non-fatal storage warnings (a path under `/tmp`, `/`, or a system directory) are written to **stderr**, so `$(...)` capture stays clean. The command reads nothing else and writes nothing.
+
+`test_phase1.sh` consumes it directly: `resolve_paths()` runs `catalog paths` and reads `CATALOG_DB_PATH`, `CATALOG_ASSETS_ROOT`, `CATALOG_TEMP_DIR` and `CATALOG_LOGS_DIR`, falling back to the legacy in-repo paths only if the binary produces nothing. That is why the suite operates on the same database the scanner uses instead of a hardcoded `./data/movie_catalog.sqlite` — it once silently tested the wrong file.
+
+```bash
+# Feed the resolved paths into your own shell
+while IFS='=' read -r key value; do export "$key=$value"; done < <(./catalog paths)
+```
+
 ### Relocating storage
 
 Change `storage.base_dir` to move every derived path at once, or override a single component. Precedence, most specific first:
@@ -231,6 +260,77 @@ cp "$BASE/data/movie_catalog.2026-01-01.bak" "$BASE/data/movie_catalog.sqlite"
 
 Back up `data/movie_catalog.sqlite` before anything that rewrites the catalogue. Losing `assets/` is recoverable — the cover and thumbnail files reappear on the next run that processes those movies. Losing `data/movie_catalog.sqlite` means a full rescan.
 
+The database runs in **WAL mode unconditionally** (`db.Open` sets `_pragma=journal_mode(WAL)` in the connection string; the `database.wal_mode` key is parsed but never read). A live database therefore has two companions, `movie_catalog.sqlite-wal` and `movie_catalog.sqlite-shm`, and recent commits may exist *only* in the `-wal` file. Either copy all three together while the scanner and API are stopped:
+
+```bash
+BASE=/mnt/DATA7TB/llm_catalog
+cp "$BASE/data/movie_catalog.sqlite"     "$BASE/data/movie_catalog.$(date +%F).bak"
+cp "$BASE/data/movie_catalog.sqlite-wal" "$BASE/data/movie_catalog.$(date +%F).bak-wal"
+cp "$BASE/data/movie_catalog.sqlite-shm" "$BASE/data/movie_catalog.$(date +%F).bak-shm"
+```
+
+…or checkpoint first so everything is folded into the main file, then copy that one file:
+
+```bash
+sqlite3 "$BASE/data/movie_catalog.sqlite" 'PRAGMA wal_checkpoint(TRUNCATE);'
+cp "$BASE/data/movie_catalog.sqlite" "$BASE/data/movie_catalog.$(date +%F).bak"
+```
+
+A `.bak` copied without its `-wal` companion can silently lose the tail of the last scan.
+
+## Disaster Recovery / Rebuild
+
+What is regenerable and what is not:
+
+| Artefact | Regenerable? | How |
+|---|---|---|
+| `<base_dir>/assets/` (covers, thumbnails, frames) | **Yes** | Re-downloaded from TMDB/Fanart.tv and re-extracted per movie on the next scan that processes those titles. Git-ignored, so a fresh clone has none of it |
+| `<base_dir>/state/scan_state.json` | **Yes — nothing to lose** | No code writes it today. `rescan.state_file` / `storage.state_file` only affect the resolved path; change detection reads the `scan_state` **table** in the database |
+| `<base_dir>/logs/` | **Yes** | Nothing currently writes there; logs go to stderr |
+| `<base_dir>/data/movie_catalog.sqlite` | **Yes, but expensive** | Derived from the media library plus provider APIs. Rebuilding means a full rescan of every endpoint (`scan`, not `rescan`), which for a large library is hours of ffprobe and API traffic. **Back this file up** |
+
+Full rebuild from nothing:
+
+```bash
+./catalog reset-db    # empties every table in one transaction
+./catalog scan        # re-walks every enabled endpoint and rebuilds everything
+```
+
+To reclaim disk space as part of a rebuild, delete the asset tree too — it is safe:
+
+```bash
+rm -rf /mnt/DATA7TB/llm_catalog/assets/*
+```
+
+Recovery decision guide:
+
+- **Assets deleted or corrupt** → do nothing; the next `scan` re-downloads artwork for the movies it processes. Use `scan`, because `rescan` skips versions already marked `complete` and would leave the artwork missing.
+- **Database lost, library intact** → `reset-db` (or just delete `movie_catalog.sqlite` plus its `-wal`/`-shm`) and run `scan`. Every endpoint is re-walked and re-enriched; expect to re-spend provider quota, since `provider_state` counters live in the database too.
+- **Database recoverable from backup** → stop the scanner and API, restore `movie_catalog.sqlite` (and its `-wal` if you backed it up that way), then run `rescan` to pick up whatever was catalogued after the backup.
+- **Media library changed** → not a recovery scenario; `rescan` handles new and changed files via fingerprints.
+
+## Continuous Integration
+
+`.github/workflows/ci.yml` runs on pushes to `main`, on pull requests, and on manual dispatch. It never needs a database, an SMB share, or `config.yaml`: `config.yaml` and `llm.yaml` are git-ignored because they hold real credentials, so CI must work from a checkout that has only the `.example` templates.
+
+| Job | Enforces |
+|---|---|
+| `build` | `go build ./...` and `go vet ./...` succeed. Go version comes from `go.mod` via `actions/setup-go` `go-version-file` |
+| `test` | `go test -race ./... -count=1` passes. No artifacts are uploaded; a failure fails the job |
+| `lint` | `gofmt -l` over the repository's tracked Go files is empty, and `shellcheck` passes on `catalog-scan` and `test_phase1.sh` |
+| `phase1-suite` | **Manual dispatch only, `continue-on-error: true`.** Runs `test_phase1.sh` when `SMB_USERNAME`/`SMB_PASSWORD` repository secrets exist |
+
+The `phase1-suite` job is deliberately non-blocking: the suite drives a real scan against live SMB endpoints and deletes/restores the catalogue database, so it cannot run on a stock hosted runner. When the secrets are absent it emits a `SKIPPED — nothing was tested` warning and a step summary saying so; it never reports a pass it did not earn. It is also not a substitute for the deterministic jobs — those are the gate.
+
+Run the same checks locally before pushing:
+
+```bash
+export GOCACHE=/mnt/DATA7TB/llm_catalog/gocache TMPDIR=/mnt/DATA7TB/llm_catalog/tmp
+go build ./... && go vet ./... && go test ./... -count=1
+git ls-files -z '*.go' | xargs -0 -r gofmt -l
+shellcheck catalog-scan test_phase1.sh
+```
+
 ## Known gaps
 
 - No resume-after-interruption: an endpoint that fails mid-walk is retried from its root on the next run.
@@ -238,3 +338,4 @@ Back up `data/movie_catalog.sqlite` before anything that rewrites the catalogue.
 - `logging.*` rotate settings and `scanner.skip_unchanged` are parsed but unused; the DB `scan_state` table is the only change-detection state. `storage.temp_dir` is resolved and exposed but nothing in the binary sets `TMPDIR` from it yet — export it yourself before long scans.
 - Nothing installs a rotating file log handler, so `logging.output` (defaulted under `<base_dir>/logs/`) is advisory only.
 - `reset-db` does not clean the assets tree, leaving orphaned covers and thumbnails on disk. The assets tree is regenerable, so deleting `<base_dir>/assets` is always safe.
+- `database.wal_mode` is parsed but never read: `db.Open` always enables WAL. See [Backup & Restore](#backup--restore) for what that means when copying the file.

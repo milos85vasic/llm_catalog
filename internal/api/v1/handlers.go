@@ -465,15 +465,17 @@ func HandleSearchMovies(database *sql.DB) gin.HandlerFunc {
 			limit = 20
 		}
 
-		like := "%" + q + "%"
+		// The wildcards are added in SQL around a bound parameter, so the query
+		// text is a constant and the user's input is never concatenated into it.
 		rows, err := database.Query(
 			`SELECT id, canonical_title, COALESCE(year, 0), COALESCE(tmdb_id, 0), COALESCE(imdb_id, ''),
 			 COALESCE(total_versions, 0), COALESCE(plot, ''), COALESCE(poster_path, ''),
 			 COALESCE(backdrop_path, ''), COALESCE(score_imdb, 0), COALESCE(score_rotten_tomatoes, 0),
 			 COALESCE(score_metacritic, 0), COALESCE(enrichment_status, '')
-			 FROM movies WHERE canonical_title LIKE ? OR plot LIKE ?
+			 FROM movies
+			 WHERE canonical_title LIKE '%' || ? || '%' OR plot LIKE '%' || ? || '%'
 			 ORDER BY canonical_title LIMIT ?`,
-			like, like, limit,
+			q, q, limit,
 		)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

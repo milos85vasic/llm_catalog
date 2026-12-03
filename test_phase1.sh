@@ -363,14 +363,40 @@ test_api_server() {
     log ""
     log "=== TEST 5: API server ==="
 
-    # Start API server in background
-    "$API_BIN" &
+    # Start the API server on a port unique to this run. Using the default :8080
+    # meant a stale or unrelated server could answer the health check and make
+    # this test pass without exercising our binary at all.
+    local api_port
+    api_port=$(shuf -i 20000-40000 -n 1)
+    local api_addr="127.0.0.1:${api_port}"
+
+    CATALOG_API_ADDR="$api_addr" "$API_BIN" &
     local API_PID=$!
-    sleep 2
+
+    local ready=0
+    # The counter is never read inside the loop, so the idiomatic `_` avoids an
+    # unused-variable finding.
+    for _ in $(seq 1 30); do
+        if ! kill -0 "$API_PID" 2>/dev/null; then
+            break
+        fi
+        if curl -s -o /dev/null -m 1 "http://${api_addr}/health" 2>/dev/null; then
+            ready=1
+            break
+        fi
+        sleep 0.5
+    done
+
+    if [ "$ready" -ne 1 ]; then
+        fail "API server did not become ready on ${api_addr}"
+        kill "$API_PID" 2>/dev/null || true
+        wait "$API_PID" 2>/dev/null || true
+        return 0
+    fi
 
     # Test health
     local health_code
-    health_code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health 2>/dev/null || echo "000")
+    health_code=$(curl -s -o /dev/null -w "%{http_code}" "http://${api_addr}/health" 2>/dev/null || echo "000")
     log "  Health endpoint: HTTP $health_code"
     if [ "$health_code" = "200" ]; then
         pass "API health check passed"
@@ -380,7 +406,7 @@ test_api_server() {
 
     # Test movies list
     local movies_json
-    movies_json=$(curl -s http://localhost:8080/api/movies?limit=3 2>/dev/null || echo "{}")
+    movies_json=$(curl -s "http://${api_addr}/api/movies?limit=3" 2>/dev/null || echo "{}")
     local movie_count
     movie_count=$(echo "$movies_json" | grep -o '"id":[0-9]*' | wc -l)
     log "  Movies returned: $movie_count"
@@ -392,7 +418,7 @@ test_api_server() {
 
     # Test search
     local search_json
-    search_json=$(curl -s "http://localhost:8080/api/search?q=Balkan" 2>/dev/null || echo "{}")
+    search_json=$(curl -s "http://${api_addr}/api/search?q=Balkan" 2>/dev/null || echo "{}")
     local search_count
     search_count=$(echo "$search_json" | grep -o '"id":[0-9]*' | wc -l)
     log "  Search 'Balkan' results: $search_count"

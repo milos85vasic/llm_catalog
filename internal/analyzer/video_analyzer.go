@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hirochachacha/go-smb2"
@@ -109,6 +112,57 @@ type FFProbeFormat struct {
 	Tags           map[string]string `json:"tags"`
 }
 
+// ReadSeekCloser is the file-handle contract ServeMedia needs: random access
+// reads so net/http can answer Range requests by seeking instead of buffering,
+// plus release of the underlying handle.
+//
+// Both *os.File and *smb2.File satisfy it.
+type ReadSeekCloser interface {
+	io.ReadSeeker
+	io.Closer
+}
+
+// MediaSource is the minimal subset of a remote share that ServeMedia and the
+// analysis pipeline actually depend on: metadata for validation, and the ability
+// to open a fresh handle per request.
+//
+// This interface exists so the loopback-serving path can be tested against a real
+// local directory instead of requiring a live SMB session.
+//
+// *smb2.Share offers both operations but cannot satisfy MediaSource directly:
+// Go has no covariant return types and Share.Open returns a concrete *smb2.File.
+// Use SMBShare to adapt one.
+type MediaSource interface {
+	Open(name string) (ReadSeekCloser, error)
+	Stat(name string) (os.FileInfo, error)
+}
+
+// smbMediaSource adapts *smb2.Share to MediaSource.
+type smbMediaSource struct{ share *smb2.Share }
+
+// SMBShare adapts an *smb2.Share to the MediaSource interface.
+func SMBShare(share *smb2.Share) MediaSource { return smbMediaSource{share: share} }
+
+func (s smbMediaSource) Open(name string) (ReadSeekCloser, error) {
+	if s.share == nil {
+		return nil, fmt.Errorf("smb: nil share")
+	}
+	// Convert explicitly: returning (f, err) directly would give a non-nil
+	// interface wrapping a nil *smb2.File on error.
+	f, err := s.share.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+func (s smbMediaSource) Stat(name string) (os.FileInfo, error) {
+	if s.share == nil {
+		return nil, fmt.Errorf("smb: nil share")
+	}
+	return s.share.Stat(name)
+}
+
 // AnalyzeVideo analyzes a video file over SMB using ffprobe.
 //
 // The remote file is exposed to ffprobe through a loopback HTTP server that
@@ -117,10 +171,18 @@ type FFProbeFormat struct {
 // of the whole file being downloaded. Very large files are never pulled into
 // memory.
 func AnalyzeVideo(ctx context.Context, share *smb2.Share, filePath string, fileSize int64) (*VideoAnalysis, error) {
+	if share == nil {
+		return nil, fmt.Errorf("analyze %s: nil share", filePath)
+	}
+	return AnalyzeVideoFrom(ctx, SMBShare(share), filePath, fileSize)
+}
+
+// AnalyzeVideoFrom is AnalyzeVideo against any MediaSource.
+func AnalyzeVideoFrom(ctx context.Context, source MediaSource, filePath string, fileSize int64) (*VideoAnalysis, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	url, stop, err := ServeMedia(share, filePath, fileSize)
+	url, stop, err := ServeMediaFrom(source, filePath, fileSize)
 	if err != nil {
 		return nil, fmt.Errorf("expose %s to ffprobe: %w", filePath, err)
 	}
@@ -194,10 +256,31 @@ func buildAnalysis(output []byte, fileSize int64) (*VideoAnalysis, error) {
 // exposing the remote file this way lets any external tool read exactly the bytes
 // it needs. Nothing is downloaded to disk or buffered in memory, which makes it
 // safe for multi-gigabyte films.
+//
+// The caller must call the returned stop function to release the listener.
+//
+// fileSize is accepted for call-site compatibility and is deliberately not used
+// for serving: the real length comes from the opened handle, which is the only
+// value that cannot be stale.
 func ServeMedia(share *smb2.Share, filePath string, fileSize int64) (string, func(), error) {
+	if share == nil {
+		return "", nil, fmt.Errorf("serve %s: nil share", filePath)
+	}
+	return ServeMediaFrom(SMBShare(share), filePath, fileSize)
+}
+
+// ServeMediaFrom is ServeMedia against any MediaSource.
+func ServeMediaFrom(source MediaSource, filePath string, fileSize int64) (string, func(), error) {
+	if source == nil {
+		return "", nil, fmt.Errorf("serve %s: nil media source", filePath)
+	}
+	if strings.TrimSpace(filePath) == "" {
+		return "", nil, fmt.Errorf("serve: empty file path")
+	}
+
 	remotePath := smb.NormalizePath(filePath)
 
-	info, err := share.Stat(remotePath)
+	info, err := source.Stat(remotePath)
 	if err != nil {
 		return "", nil, fmt.Errorf("stat %s: %w", filePath, err)
 	}
@@ -212,7 +295,9 @@ func ServeMedia(share *smb2.Share, filePath string, fileSize int64) (string, fun
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/media", func(w http.ResponseWriter, r *http.Request) {
-		f, openErr := share.Open(remotePath)
+		// A fresh handle per request: net/http seeks each request's reader
+		// independently, and ffprobe/ffmpeg open several ranges concurrently.
+		f, openErr := source.Open(remotePath)
 		if openErr != nil {
 			http.Error(w, openErr.Error(), http.StatusInternalServerError)
 			return
@@ -221,12 +306,20 @@ func ServeMedia(share *smb2.Share, filePath string, fileSize int64) (string, fun
 		http.ServeContent(w, r, filePath, modTime, f)
 	})
 
+	// Listen last: every validation failure above returns before a port is bound,
+	// so a rejected input can never leak a listener.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, fmt.Errorf("listen loopback: %w", err)
 	}
 
-	server := &http.Server{Handler: mux}
+	// ReadHeaderTimeout bounds a client that connects and never sends a request.
+	// WriteTimeout stays unset on purpose: range responses stream for as long as
+	// the reader takes, and ffmpeg reads far slower than ffprobe.
+	server := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	go func() {
 		if serveErr := server.Serve(listener); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Warn("loopback media server stopped", "error", serveErr)
@@ -234,12 +327,16 @@ func ServeMedia(share *smb2.Share, filePath string, fileSize int64) (string, fun
 	}()
 
 	url := "http://" + listener.Addr().String() + "/media"
+
+	var stopOnce sync.Once
 	stop := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
-			slog.Warn("loopback media server shutdown failed", "error", err)
-		}
+		stopOnce.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := server.Shutdown(ctx); err != nil {
+				slog.Warn("loopback media server shutdown failed", "error", err)
+			}
+		})
 	}
 
 	return url, stop, nil

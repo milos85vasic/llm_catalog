@@ -51,7 +51,7 @@ Precedence, most specific first — a per-component key always beats the storage
 |---|---|
 | catalogue DB | `database.path` → `storage.database_path` → `<base_dir>/data/movie_catalog.sqlite` |
 | asset tree | `assets.root` → `storage.assets_root` → `<base_dir>/assets` |
-| logs | `logging.output` → `<base_dir>/logs/catalog.log` |
+| logs | `logging.output` → `storage.logs_dir` → `<base_dir>/logs/catalog.log` |
 | rescan state | `rescan.state_file` → `storage.state_file` → `<base_dir>/state/scan_state.json` |
 | scratch | `storage.temp_dir` → `<base_dir>/tmp` |
 | base | `storage.base_dir` → `/mnt/DATA7TB/llm_catalog` |
@@ -65,6 +65,7 @@ Behaviour details:
 - `validate()` resolves and defaults these paths but **creates nothing** — the DB and asset layers create directories.
 - `validate()` logs a warning (it does not fail) when a path resolves to `/`, under `/tmp`, or under a system directory such as `/usr`, `/etc`, `/var/lib`. Warnings are also exposed on `Config.Warnings`.
 - The resolved values are mirrored back into the `storage` struct, so the effective config is inspectable from `storage` alone.
+- To see what a given `config.yaml` actually resolves to, run `./catalog paths` — it prints the resolved database, assets, temp, logs, state and base locations as `KEY=value` lines. See [operations.md — Resolving storage paths](operations.md#resolving-storage-paths-catalog-paths).
 
 ```yaml
 storage:
@@ -79,7 +80,7 @@ storage:
 | Field | Type | Description |
 |-------|------|-------------|
 | path | string | SQLite DB file path. Leave empty to use `<storage.base_dir>/data/movie_catalog.sqlite`; a non-empty value (other than the legacy `./data/movie_catalog.sqlite`) overrides the storage section |
-| wal_mode | bool | Enable WAL mode |
+| wal_mode | bool | Parsed but **unused**: `db.Open` always opens the database with `journal_mode(WAL)`. Set the journal behaviour outside the config if you ever need to change it |
 | max_open_connections | int | SQLite connection limit |
 | max_idle_connections | int | Idle connection limit |
 
@@ -283,5 +284,5 @@ execution:
 
 - A top-level `deepseek:` block (rate limits, supported model list, `vision_support`, and so on) may appear in a local `llm.yaml`, but `llm.LLMConfig` parses only `providers:` and `execution:`. Extra keys are read by nothing today.
 - `config.LLM` (`sequential`, `max_concurrent`, `timeout_seconds`, `max_retries`) and the whole `config.OpenCV` section are parsed but not consumed. The ffprobe tag cross-check stands in for the intended OpenCV frame check.
-- `scanner.skip_unchanged`, `rescan.full_rescan_hours`, `rescan.detect_changes`, `rescan.state_file` and `logging.*` are parsed but not enforced by the current code paths; change detection always uses the `scan_state` table.
+- `scanner.skip_unchanged`, `rescan.full_rescan_hours`, `rescan.detect_changes` and `rescan.state_file` are parsed but not enforced by the current code paths; change detection always uses the `scan_state` table. `rescan.state_file` / `storage.state_file` only affect the resolved path, which nothing writes to yet. Likewise `database.wal_mode` is unused because WAL is unconditional.
 - `endpoint.type`, `endpoint.port`, `endpoint.timeout_seconds` and `endpoint.max_concurrent_listings` are accepted but SMB roots are the only supported transport, so only `smb://` roots scan successfully.

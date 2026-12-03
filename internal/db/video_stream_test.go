@@ -341,3 +341,85 @@ func TestDeleteOrphanMovies_NoOrphans(t *testing.T) {
 		t.Errorf("removed = %d, want 0", removed)
 	}
 }
+
+// TestNullableColumns_DoNotBreakScans covers the same bug class that broke the
+// Gin API: database/sql cannot Scan NULL into a Go string/float, and several
+// columns here are nullable. The LEFT JOIN in the subtitle queries made it worse,
+// because svm.* is NULL whenever no junction row matches — the common case.
+func TestNullableColumns_DoNotBreakScans(t *testing.T) {
+	database, err := Open(filepath.Join(t.TempDir(), "nullable.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+	if err := Migrate(database); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	// Seed a movie and a version whose processing_status is explicitly NULL, plus
+	// a subtitle with NULL language/path/format and no junction row.
+	res, err := database.Exec(
+		`INSERT INTO movies (canonical_title, created_at, updated_at) VALUES (?, ?, ?)`,
+		"Nullable Film", now(), now())
+	if err != nil {
+		t.Fatalf("insert movie: %v", err)
+	}
+	movieID, _ := res.LastInsertId()
+
+	const versionPath = "/Филмови/Nullable/movie.mkv"
+	res, err = database.Exec(
+		`INSERT INTO movie_versions (movie_id, endpoint_id, directory_path, file_path, remote_url,
+			fingerprint, processing_status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+		movieID, "synology-home", "/Филмови/Nullable", versionPath,
+		"smb://host/share/movie.mkv", "fp-nullable", now(), now())
+	if err != nil {
+		t.Fatalf("insert version: %v", err)
+	}
+	versionID, _ := res.LastInsertId()
+
+	res, err = database.Exec(
+		`INSERT INTO subtitles (version_id, movie_id, language, path, format, created_at)
+		 VALUES (?, ?, NULL, NULL, NULL, ?)`,
+		versionID, movieID, now())
+	if err != nil {
+		t.Fatalf("insert subtitle: %v", err)
+	}
+
+	// NULL processing_status must read back as an empty string, not an error.
+	status, err := GetProcessingStatus(database, versionPath)
+	if err != nil {
+		t.Errorf("GetProcessingStatus with NULL status: %v", err)
+	}
+	if status != "" {
+		t.Errorf("status = %q, want empty", status)
+	}
+
+	status, err = GetProcessingStatusByFingerprint(database, "fp-nullable")
+	if err != nil {
+		t.Errorf("GetProcessingStatusByFingerprint with NULL status: %v", err)
+	}
+	if status != "" {
+		t.Errorf("status by fingerprint = %q, want empty", status)
+	}
+
+	// LEFT JOIN with no matching junction row must not fail the scan.
+	subs, err := GetSubtitlesByVersion(database, versionID)
+	if err != nil {
+		t.Fatalf("GetSubtitlesByVersion: %v", err)
+	}
+	if len(subs) != 1 {
+		t.Fatalf("subtitles = %d, want 1", len(subs))
+	}
+	if subs[0].Language != "" || subs[0].Path != "" || subs[0].Format != "" {
+		t.Errorf("nullable subtitle fields should read as empty, got %+v", subs[0])
+	}
+
+	subs, err = GetSubtitlesByMovie(database, movieID)
+	if err != nil {
+		t.Fatalf("GetSubtitlesByMovie: %v", err)
+	}
+	if len(subs) != 1 {
+		t.Fatalf("subtitles by movie = %d, want 1", len(subs))
+	}
+}

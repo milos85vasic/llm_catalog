@@ -676,7 +676,6 @@ func (e *Enricher) mergeMovies(base, overlay *Movie) *Movie {
 	return base
 }
 
-
 // extractErrorCode extracts an HTTP status code from an error message.
 // Provider errors may contain status codes in various formats.
 func extractErrorCode(err error) int {

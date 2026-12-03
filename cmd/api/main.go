@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite"
 
@@ -19,35 +21,32 @@ import (
 
 // APIServer serves the movie catalogue over HTTP and resizes cover assets on demand.
 type APIServer struct {
-	db    *sql.DB
-	cfg   *config.Config
-	ast   *assets.Manager
-	cache map[string][]byte // simple in-memory cache for resized images
+	db  *sql.DB
+	cfg *config.Config
+	ast *assets.Manager
+
+	// cacheMu guards cache: handlers run on separate goroutines and Go maps
+	// panic on concurrent writes, so every read and write needs the lock.
+	cacheMu sync.RWMutex
+	cache   map[string][]byte // simple in-memory cache for resized images
 }
 
-func main() {
-	cfg, err := config.Load("config.yaml")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
-		os.Exit(1)
-	}
-
-	database, err := openDB(cfg.Database.Path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to open database: %v\n", err)
-		os.Exit(1)
-	}
-	defer database.Close()
-
-	ast := assets.NewManager(cfg.Assets)
-
-	srv := &APIServer{
+// newServer constructs the legacy API server around an already-open database.
+// Kept separate from main so tests can build the real server without loading
+// config.yaml from the working directory.
+func newServer(database *sql.DB, cfg *config.Config) *APIServer {
+	return &APIServer{
 		db:    database,
 		cfg:   cfg,
-		ast:   ast,
+		ast:   assets.NewManager(cfg.Assets),
 		cache: make(map[string][]byte),
 	}
+}
 
+// newRouter builds the legacy server's route table. Extracted from main so tests
+// exercise the real mux (including path-parameter parsing) rather than a copy of
+// the registrations.
+func newRouter(srv *APIServer) http.Handler {
 	mux := http.NewServeMux()
 
 	// Movie endpoints
@@ -65,12 +64,31 @@ func main() {
 	// Health
 	mux.HandleFunc("GET /health", srv.handleHealth)
 
+	return mux
+}
+
+func main() {
+	cfg, err := config.Load("config.yaml")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
+		os.Exit(1)
+	}
+
+	database, err := openDB(cfg.Database.Path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to open database: %v\n", err)
+		os.Exit(1)
+	}
+	defer database.Close()
+
+	srv := newServer(database, cfg)
+
 	addr := os.Getenv("CATALOG_API_ADDR")
 	if addr == "" {
 		addr = ":8080"
 	}
 	slog.Info("starting API server", "addr", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	if err := http.ListenAndServe(addr, newRouter(srv)); err != nil {
 		slog.Error("server failed", "error", err)
 		os.Exit(1)
 	}
@@ -87,6 +105,17 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
 	return db, nil
+}
+
+// inListClause returns the SQL fragment for an IN (...) list of n bind
+// parameters. It is built only from "?" and ", " so nothing derived from config
+// or a request can ever reach the query text — the values themselves are always
+// bound as parameters.
+func inListClause(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
 
 // enabledEndpointIDs returns the IDs of all endpoints with enabled=true.
@@ -160,29 +189,34 @@ func (s *APIServer) handleListMovies(w http.ResponseWriter, r *http.Request) {
 	enabledEndpoints := s.enabledEndpointIDs()
 	if len(enabledEndpoints) == 0 {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		json.NewEncoder(w).Encode(map[string]any{
 			"movies": []MovieListItem{},
 			"count":  0,
 		})
 		return
 	}
 
-	// Build placeholders for enabled endpoint IDs
-	placeholders := make([]string, len(enabledEndpoints))
-	args := make([]interface{}, len(enabledEndpoints))
+	// Build argument list for enabled endpoint IDs
+	args := make([]any, len(enabledEndpoints))
 	for i, epID := range enabledEndpoints {
-		placeholders[i] = "?"
 		args[i] = epID
 	}
-	placeholderStr := strings.Join(placeholders, ", ")
 
-	// Only return movies that have at least one version on an enabled endpoint
-	query := fmt.Sprintf(`
-		SELECT DISTINCT m.id, m.canonical_title, m.year, m.tmdb_id, m.imdb_id, m.total_versions, m.plot
+	// Only return movies that have at least one version on an enabled endpoint.
+	// Every nullable column is wrapped in COALESCE: the schema allows NULL in all
+	// of them and database/sql cannot scan NULL into a string/int, which used to
+	// surface as "converting NULL to string is unsupported" (HTTP 500) for any
+	// row that had not been enriched yet.
+	//
+	// The IN list is built from inListClause, which emits only "?"; the endpoint
+	// IDs themselves are bound as parameters below, never concatenated into SQL.
+	query := `
+		SELECT DISTINCT m.id, m.canonical_title, COALESCE(m.year, 0), COALESCE(m.tmdb_id, 0),
+			COALESCE(m.imdb_id, ''), COALESCE(m.total_versions, 0), COALESCE(m.plot, '')
 		 FROM movies m
 		 JOIN movie_versions mv ON mv.movie_id = m.id
-		 WHERE mv.endpoint_id IN (%s)
-		 ORDER BY m.canonical_title LIMIT ? OFFSET ?`, placeholderStr)
+		 WHERE mv.endpoint_id IN (` + inListClause(len(enabledEndpoints)) + `)
+		 ORDER BY m.canonical_title LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
 
 	rows, err := s.db.Query(query, args...)
@@ -201,9 +235,15 @@ func (s *APIServer) handleListMovies(w http.ResponseWriter, r *http.Request) {
 		}
 		movies = append(movies, m)
 	}
+	// rows.Err() must be checked: a mid-iteration failure (busy DB, driver error)
+	// otherwise returns a partial list with HTTP 200 and looks like real data.
+	if err := rows.Err(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	json.NewEncoder(w).Encode(map[string]any{
 		"movies": movies,
 		"count":  len(movies),
 	})
@@ -219,14 +259,16 @@ func (s *APIServer) handleGetMovie(w http.ResponseWriter, r *http.Request) {
 
 	var m MovieDetail
 	err = s.db.QueryRow(
-		`SELECT id, canonical_title, year, tmdb_id, imdb_id, plot, language, actors,
-			score_imdb, score_rotten_tomatoes, total_versions
+		`SELECT id, canonical_title, COALESCE(year, 0), COALESCE(tmdb_id, 0),
+			COALESCE(imdb_id, ''), COALESCE(plot, ''), COALESCE(language, ''),
+			COALESCE(actors, ''), COALESCE(score_imdb, 0),
+			COALESCE(score_rotten_tomatoes, 0), COALESCE(total_versions, 0)
 		 FROM movies WHERE id = ?`,
 		id,
 	).Scan(&m.ID, &m.CanonicalTitle, &m.Year, &m.TMDBID, &m.IMDBID, &m.Plot,
 		&m.Language, &m.Actors, &m.ScoreIMDB, &m.ScoreRT, &m.TotalVersions,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "movie not found", http.StatusNotFound)
 		return
 	}
@@ -241,23 +283,22 @@ func (s *APIServer) handleGetMovie(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build placeholders for enabled endpoint IDs
-	placeholders := make([]string, len(enabledEndpoints))
-	args := make([]interface{}, len(enabledEndpoints)+1)
+	// Build argument list for enabled endpoint IDs
+	args := make([]any, len(enabledEndpoints)+1)
 	args[0] = id
 	for i, epID := range enabledEndpoints {
-		placeholders[i] = "?"
 		args[i+1] = epID
 	}
-	placeholderStr := strings.Join(placeholders, ", ")
+	placeholderStr := inListClause(len(enabledEndpoints))
 
 	rows, err := s.db.Query(
-		fmt.Sprintf(`
+		`
 			SELECT id, movie_id, endpoint_id, directory_path, file_path, remote_url,
-				quality, subtitle_languages, cover_path, thumbnail_low_path,
-				thumbnail_high_path, frame_paths, fingerprint
-			 FROM movie_versions WHERE movie_id = ? AND endpoint_id IN (%s)
-			 ORDER BY file_path`, placeholderStr),
+				COALESCE(quality, ''), COALESCE(subtitle_languages, ''), COALESCE(cover_path, ''),
+				COALESCE(thumbnail_low_path, ''), COALESCE(thumbnail_high_path, ''),
+				COALESCE(frame_paths, ''), COALESCE(fingerprint, '')
+			 FROM movie_versions WHERE movie_id = ? AND endpoint_id IN (`+placeholderStr+`)
+			 ORDER BY file_path`,
 		args...,
 	)
 	if err != nil {
@@ -278,6 +319,10 @@ func (s *APIServer) handleGetMovie(w http.ResponseWriter, r *http.Request) {
 		}
 		m.Versions = append(m.Versions, v)
 	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(m)
@@ -294,15 +339,16 @@ func (s *APIServer) handleGetVersion(w http.ResponseWriter, r *http.Request) {
 	var v VersionInfo
 	err = s.db.QueryRow(
 		`SELECT id, movie_id, endpoint_id, directory_path, file_path, remote_url,
-			quality, subtitle_languages, cover_path, thumbnail_low_path,
-			thumbnail_high_path, frame_paths, fingerprint
+			COALESCE(quality, ''), COALESCE(subtitle_languages, ''), COALESCE(cover_path, ''),
+			COALESCE(thumbnail_low_path, ''), COALESCE(thumbnail_high_path, ''),
+			COALESCE(frame_paths, ''), COALESCE(fingerprint, '')
 		 FROM movie_versions WHERE id = ?`,
 		id,
 	).Scan(&v.ID, &v.MovieID, &v.EndpointID, &v.DirectoryPath, &v.FilePath,
 		&v.RemoteURL, &v.Quality, &v.SubtitleLanguages, &v.CoverPath,
 		&v.ThumbnailLowPath, &v.ThumbnailHighPath, &v.FramePaths, &v.Fingerprint,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "version not found", http.StatusNotFound)
 		return
 	}
@@ -329,7 +375,7 @@ func (s *APIServer) handleSearchMovies(w http.ResponseWriter, r *http.Request) {
 	enabledEndpoints := s.enabledEndpointIDs()
 	if len(enabledEndpoints) == 0 {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		json.NewEncoder(w).Encode(map[string]any{
 			"query":  q,
 			"movies": []MovieListItem{},
 			"count":  0,
@@ -337,26 +383,29 @@ func (s *APIServer) handleSearchMovies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build placeholders for enabled endpoint IDs
-	placeholders := make([]string, len(enabledEndpoints))
-	args := make([]interface{}, len(enabledEndpoints)+3)
-	args[0] = "%" + q + "%"
-	args[1] = "%" + q + "%"
-	args[2] = limit
-	for i, epID := range enabledEndpoints {
-		placeholders[i] = "?"
-		args[i+3] = epID
+	// Build the argument list for the enabled endpoint IDs.
+	// Argument order must match placeholder order in the query below:
+	// (title LIKE ?, plot LIKE ?), endpoint list, LIMIT. Placing limit before the
+	// endpoint IDs shifted every binding by one, so LIMIT received the endpoint
+	// string and the endpoint filter received an integer — searches either
+	// errored or returned nothing.
+	args := make([]any, 0, len(enabledEndpoints)+3)
+	args = append(args, "%"+q+"%", "%"+q+"%")
+	for _, epID := range enabledEndpoints {
+		args = append(args, epID)
 	}
-	placeholderStr := strings.Join(placeholders, ", ")
+	args = append(args, limit)
+	placeholderStr := inListClause(len(enabledEndpoints))
 
 	rows, err := s.db.Query(
-		fmt.Sprintf(`
-			SELECT DISTINCT m.id, m.canonical_title, m.year, m.tmdb_id, m.imdb_id, m.total_versions, m.plot
+		`
+			SELECT DISTINCT m.id, m.canonical_title, COALESCE(m.year, 0), COALESCE(m.tmdb_id, 0),
+				COALESCE(m.imdb_id, ''), COALESCE(m.total_versions, 0), COALESCE(m.plot, '')
 			 FROM movies m
 			 JOIN movie_versions mv ON mv.movie_id = m.id
 			 WHERE (m.canonical_title LIKE ? OR m.plot LIKE ?)
-			   AND mv.endpoint_id IN (%s)
-			 ORDER BY m.canonical_title LIMIT ?`, placeholderStr),
+			   AND mv.endpoint_id IN (`+placeholderStr+`)
+			 ORDER BY m.canonical_title LIMIT ?`,
 		args...,
 	)
 	if err != nil {
@@ -374,9 +423,13 @@ func (s *APIServer) handleSearchMovies(w http.ResponseWriter, r *http.Request) {
 		}
 		movies = append(movies, m)
 	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	json.NewEncoder(w).Encode(map[string]any{
 		"query":  q,
 		"movies": movies,
 		"count":  len(movies),
@@ -395,10 +448,12 @@ func (s *APIServer) handleCover(w http.ResponseWriter, r *http.Request) {
 
 	var coverPath string
 	err = s.db.QueryRow(
-		`SELECT cover_path FROM movie_versions WHERE id = ? AND cover_path != ''`,
+		// COALESCE first: `cover_path != ''` is NULL for a NULL column, so the row
+		// is filtered out and the handler answers 404 instead of scanning NULL.
+		`SELECT COALESCE(cover_path, '') FROM movie_versions WHERE id = ? AND COALESCE(cover_path, '') != ''`,
 		versionID,
 	).Scan(&coverPath)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "no cover for this version", http.StatusNotFound)
 		return
 	}
@@ -410,8 +465,11 @@ func (s *APIServer) handleCover(w http.ResponseWriter, r *http.Request) {
 	size := r.URL.Query().Get("size")
 	if size != "" && size != "original" {
 		cacheKey := fmt.Sprintf("cover_%d_%s", versionID, size)
-		if data, ok := s.cache[cacheKey]; ok {
-			s.serveImage(w, data, "image/jpeg")
+		s.cacheMu.RLock()
+		cached, ok := s.cache[cacheKey]
+		s.cacheMu.RUnlock()
+		if ok {
+			s.serveImage(w, cached, "image/jpeg")
 			return
 		}
 		resized, err := s.resizeCover(coverPath, size)
@@ -420,7 +478,9 @@ func (s *APIServer) handleCover(w http.ResponseWriter, r *http.Request) {
 			http.ServeFile(w, r, coverPath)
 			return
 		}
+		s.cacheMu.Lock()
 		s.cache[cacheKey] = resized
+		s.cacheMu.Unlock()
 		s.serveImage(w, resized, "image/jpeg")
 		return
 	}
@@ -442,19 +502,19 @@ func (s *APIServer) handleThumbnail(w http.ResponseWriter, r *http.Request) {
 	switch size {
 	case "low":
 		err = s.db.QueryRow(
-			`SELECT thumbnail_low_path FROM movie_versions WHERE id = ? AND thumbnail_low_path != ''`,
+			`SELECT COALESCE(thumbnail_low_path, '') FROM movie_versions WHERE id = ? AND COALESCE(thumbnail_low_path, '') != ''`,
 			versionID,
 		).Scan(&thumbPath)
 	case "high":
 		err = s.db.QueryRow(
-			`SELECT thumbnail_high_path FROM movie_versions WHERE id = ? AND thumbnail_high_path != ''`,
+			`SELECT COALESCE(thumbnail_high_path, '') FROM movie_versions WHERE id = ? AND COALESCE(thumbnail_high_path, '') != ''`,
 			versionID,
 		).Scan(&thumbPath)
 	default:
 		http.Error(w, "invalid size (use 'low' or 'high')", http.StatusBadRequest)
 		return
 	}
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "no thumbnail for this version", http.StatusNotFound)
 		return
 	}
