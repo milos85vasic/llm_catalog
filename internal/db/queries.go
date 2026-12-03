@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"time"
 	"log/slog"
 )
 
@@ -481,4 +482,84 @@ func IncrementTotalVersions(database *sql.DB, movieID int64) error {
 		return fmt.Errorf("increment total_versions: %w", err)
 	}
 	return nil
+}
+
+// now returns the current UTC time formatted for SQLite storage.
+func now() string {
+	return time.Now().UTC().Format("2006-01-02T15:04:05Z")
+}
+
+// Open opens (or creates) the SQLite database at the given path with WAL mode.
+func Open(dbPath string) (*sql.DB, error) {
+	database, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open database %s: %w", dbPath, err)
+	}
+
+	// Enable WAL mode for concurrent reads
+	if _, err := database.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		database.Close()
+		return nil, fmt.Errorf("set WAL mode: %w", err)
+	}
+
+	if _, err := database.Exec("PRAGMA foreign_keys=ON"); err != nil {
+		database.Close()
+		return nil, fmt.Errorf("enable foreign keys: %w", err)
+	}
+
+	return database, nil
+}
+
+// Migrate runs the full schema DDL against the database.
+func Migrate(database *sql.DB) error {
+	if _, err := database.Exec(Schema); err != nil {
+		return fmt.Errorf("migrate schema: %w", err)
+	}
+	return nil
+}
+
+// Reset deletes all data from the catalogue tables but keeps the schema.
+func Reset(database *sql.DB) error {
+	tx, err := database.Begin()
+	if err != nil {
+		return fmt.Errorf("begin reset transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	_, err = tx.Exec(`DELETE FROM video_streams; DELETE FROM subtitle_version_matches;
+		DELETE FROM assets; DELETE FROM subtitles; DELETE FROM movie_versions;
+		DELETE FROM movies; DELETE FROM scan_state; DELETE FROM scan_logs;
+		DELETE FROM provider_events; DELETE FROM provider_state;`)
+	if err != nil {
+		return fmt.Errorf("execute reset: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit reset: %w", err)
+	}
+	return nil
+}
+
+// Stats returns basic catalogue statistics.
+func Stats(database *sql.DB) (map[string]int64, error) {
+	stats := make(map[string]int64)
+
+	var count int64
+	queries := []string{
+		"SELECT COUNT(*) FROM movies",
+		"SELECT COUNT(*) FROM movie_versions",
+		"SELECT COUNT(*) FROM subtitles",
+		"SELECT COUNT(*) FROM assets",
+		"SELECT COUNT(*) FROM scan_state",
+	}
+	labels := []string{"movies", "versions", "subtitles", "assets", "scan_states"}
+
+	for i, q := range queries {
+		if err := database.QueryRow(q).Scan(&count); err != nil {
+			return nil, fmt.Errorf("query stats %s: %w", labels[i], err)
+		}
+		stats[labels[i]] = count
+	}
+
+	return stats, nil
 }

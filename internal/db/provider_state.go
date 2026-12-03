@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
-// ProviderState represents the operational state of a metadata provider.
+// ProviderState represents the operational state of a movie provider.
 type ProviderState struct {
 	ProviderName        string     `json:"provider_name"`
 	State               string     `json:"state"` // healthy, cooling_down, testing, auth_failed
@@ -19,6 +21,13 @@ type ProviderState struct {
 	LastFailureAt       *time.Time `json:"last_failure_at,omitempty"`
 	AdminNotifiedAt     *time.Time `json:"admin_notified_at,omitempty"`
 	RetryCount          int        `json:"retry_count"`
+	TotalRequests       int        `json:"total_requests"`
+	TotalTokens         int        `json:"total_tokens"`
+	TotalPromptTokens   int        `json:"total_prompt_tokens"`
+	TotalCompletionTokens int      `json:"total_completion_tokens"`
+	TotalFailures       int        `json:"total_failures"`
+	TotalAuthFailures   int        `json:"total_auth_failures"`
+	TotalRateLimits     int        `json:"total_rate_limits"`
 	CreatedAt           time.Time  `json:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at"`
 }
@@ -47,20 +56,6 @@ func NewProviderStateManager(database *sql.DB) *ProviderStateManager {
 	return &ProviderStateManager{database: database}
 }
 
-// ProviderStateConstants defines cooldown defaults and limits.
-var ProviderStateConstants = map[string]int{
-	"tmdb":      1, // seconds
-	"omdb":      1,
-	"fanarttv":  1,
-	"watchmode": 1,
-	"trakt":     1,
-	"simkl":     1,
-	"llm":       5, // FCM Router rate limit
-}
-
-// MaxCooldownSeconds is the maximum cooldown cap (5 minutes).
-const MaxCooldownSeconds = 300
-
 // ProviderState constants.
 const (
 	ProviderStateHealthy     = "healthy"
@@ -71,17 +66,32 @@ const (
 
 // ProviderEventType constants.
 const (
-	EventStateTransition = "state_transition"
-	EventCooldownStart   = "cooldown_start"
-	EventCooldownEnd     = "cooldown_end"
-	EventTestCall        = "test_call"
-	EventTestSuccess     = "test_success"
-	EventTestFailure     = "test_failure"
-	EventAdminNotified   = "admin_notified"
+	EventStateTransition    = "state_transition"
+	EventCooldownStart      = "cooldown_start"
+	EventCooldownEnd        = "cooldown_end"
+	EventTestCall           = "test_call"
+	EventTestSuccess        = "test_success"
+	EventTestFailure        = "test_failure"
+	EventAdminNotified      = "admin_notified"
 )
+
+// MaxCooldownSeconds is the maximum cooldown cap (5 minutes).
+const MaxCooldownSeconds = 300
 
 // MaxTestRetries is the maximum number of test call retries before extending cooldown.
 const MaxTestRetries = 3
+
+// ProviderStateConstants defines cooldown defaults per provider (in seconds).
+var ProviderStateConstants = map[string]int{
+	"tmdb":      1,
+	"omdb":      1,
+	"fanarttv":  1,
+	"watchmode": 1,
+	"trakt":     1,
+	"simkl":     1,
+	"llm":       5, // FCM Router rate limit
+	"deepseek":  1, // DeepSeek rate limit
+}
 
 // ProviderEndpointTestConfig defines the test endpoint for each provider.
 var ProviderEndpointTestConfig = map[string]string{
@@ -92,9 +102,10 @@ var ProviderEndpointTestConfig = map[string]string{
 	"trakt":     "/movies/tt0110912/summary",
 	"simkl":     "/search/movie/tt0110912",
 	"llm":       "/v1/chat/completions",
+	"deepseek":  "/v1/chat/completions",
 }
 
-// Ensure tables exist.
+// EnsureTables creates the provider_state and provider_events tables.
 func (psm *ProviderStateManager) EnsureTables() error {
 	schema := `
 CREATE TABLE IF NOT EXISTS provider_state (
@@ -108,12 +119,16 @@ CREATE TABLE IF NOT EXISTS provider_state (
     last_failure_at TEXT,
     admin_notified_at TEXT,
     retry_count INTEGER NOT NULL DEFAULT 0,
+    total_requests INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    total_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    total_completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_failures INTEGER NOT NULL DEFAULT 0,
+    total_auth_failures INTEGER NOT NULL DEFAULT 0,
+    total_rate_limits INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS idx_provider_state_cooldown ON provider_state(cooldown_until);
-CREATE INDEX IF NOT EXISTS idx_provider_state_state ON provider_state(state);
 
 CREATE TABLE IF NOT EXISTS provider_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -128,6 +143,8 @@ CREATE TABLE IF NOT EXISTS provider_events (
     created_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_provider_state_cooldown ON provider_state(cooldown_until);
+CREATE INDEX IF NOT EXISTS idx_provider_state_state ON provider_state(state);
 CREATE INDEX IF NOT EXISTS idx_provider_events_provider ON provider_events(provider_name, created_at);
 CREATE INDEX IF NOT EXISTS idx_provider_events_type ON provider_events(event_type);
 `
@@ -148,13 +165,19 @@ func (psm *ProviderStateManager) GetProviderState(providerName string) (*Provide
 	err := psm.database.QueryRow(`
 		SELECT provider_name, state, cooldown_until, consecutive_failures,
 			last_error_code, last_error_message, last_success_at, last_failure_at,
-			admin_notified_at, retry_count, created_at, updated_at
+			admin_notified_at, retry_count, total_requests, total_tokens,
+			total_prompt_tokens, total_completion_tokens, total_failures,
+			total_auth_failures, total_rate_limits,
+			created_at, updated_at
 		FROM provider_state WHERE provider_name = ?`,
 		providerName,
 	).Scan(
 		&ps.ProviderName, &ps.State, &cooldownUntil, &ps.ConsecutiveFailures,
 		&lastErrorCode, &lastErrorMessage, &lastSuccessAtNull, &lastFailureAtNull,
-		&adminNotifiedAtNull, &ps.RetryCount, &createdAt, &updatedAt,
+		&adminNotifiedAtNull, &ps.RetryCount, &ps.TotalRequests,
+		&ps.TotalTokens, &ps.TotalPromptTokens, &ps.TotalCompletionTokens,
+		&ps.TotalFailures, &ps.TotalAuthFailures, &ps.TotalRateLimits,
+		&createdAt, &updatedAt,
 	)
 
 	if err == sql.ErrNoRows {
@@ -207,12 +230,16 @@ func (psm *ProviderStateManager) InsertProviderState(ps *ProviderState) error {
 	_, err := psm.database.Exec(`
 		INSERT INTO provider_state (provider_name, state, cooldown_until, consecutive_failures,
 			last_error_code, last_error_message, last_success_at, last_failure_at,
-			admin_notified_at, retry_count, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			admin_notified_at, retry_count, total_requests, total_tokens,
+			total_prompt_tokens, total_completion_tokens, total_failures,
+			total_auth_failures, total_rate_limits, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ps.ProviderName, ps.State, ps.CooldownUntil.Format(time.RFC3339),
 		ps.ConsecutiveFailures, ps.lastErrorCodeString(), ps.LastErrorMessage,
 		ps.lastSuccessAtString(), ps.lastFailureAtString(),
-		ps.lastAdminNotifiedAtString(), ps.RetryCount,
+		ps.lastAdminNotifiedAtString(), ps.RetryCount, ps.TotalRequests,
+		ps.TotalTokens, ps.TotalPromptTokens, ps.TotalCompletionTokens,
+		ps.TotalFailures, ps.TotalAuthFailures, ps.TotalRateLimits,
 		ps.CreatedAt.Format(time.RFC3339), ps.UpdatedAt.Format(time.RFC3339),
 	)
 	if err != nil {
@@ -227,18 +254,90 @@ func (psm *ProviderStateManager) UpdateProviderState(ps *ProviderState) error {
 		UPDATE provider_state SET state = ?, cooldown_until = ?, consecutive_failures = ?,
 			last_error_code = ?, last_error_message = ?, last_success_at = ?,
 			last_failure_at = ?, admin_notified_at = ?, retry_count = ?,
+			total_requests = ?, total_tokens = ?, total_prompt_tokens = ?,
+			total_completion_tokens = ?, total_failures = ?,
+			total_auth_failures = ?, total_rate_limits = ?,
 			updated_at = ?
 		WHERE provider_name = ?`,
 		ps.State, ps.CooldownUntil.Format(time.RFC3339), ps.ConsecutiveFailures,
 		ps.lastErrorCodeString(), ps.LastErrorMessage,
 		ps.lastSuccessAtString(), ps.lastFailureAtString(),
 		ps.lastAdminNotifiedAtString(), ps.RetryCount,
+		ps.TotalRequests, ps.TotalTokens, ps.TotalPromptTokens,
+		ps.TotalCompletionTokens, ps.TotalFailures,
+		ps.TotalAuthFailures, ps.TotalRateLimits,
 		time.Now().UTC().Format(time.RFC3339), ps.ProviderName,
 	)
 	if err != nil {
 		return fmt.Errorf("update provider state: %w", err)
 	}
 	return nil
+}
+
+// GetAllProviderStates returns all provider states, ordered by provider name.
+func (psm *ProviderStateManager) GetAllProviderStates() ([]*ProviderState, error) {
+	rows, err := psm.database.Query(`
+		SELECT provider_name, state, cooldown_until, consecutive_failures,
+			last_error_code, last_error_message, last_success_at, last_failure_at,
+			admin_notified_at, retry_count, total_requests, total_tokens,
+			total_prompt_tokens, total_completion_tokens, total_failures,
+			total_auth_failures, total_rate_limits,
+			created_at, updated_at
+		FROM provider_state ORDER BY provider_name`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query provider states: %w", err)
+	}
+	defer rows.Close()
+
+	var states []*ProviderState
+	for rows.Next() {
+		var ps ProviderState
+		var cooldownUntil, createdAt, updatedAt string
+		var lastErrorCode, lastErrorMessage sql.NullString
+		var lastSuccessAtNull, lastFailureAtNull, adminNotifiedAtNull sql.NullString
+
+		err := rows.Scan(
+			&ps.ProviderName, &ps.State, &cooldownUntil, &ps.ConsecutiveFailures,
+			&lastErrorCode, &lastErrorMessage, &lastSuccessAtNull, &lastFailureAtNull,
+			&adminNotifiedAtNull, &ps.RetryCount, &ps.TotalRequests,
+			&ps.TotalTokens, &ps.TotalPromptTokens, &ps.TotalCompletionTokens,
+			&ps.TotalFailures, &ps.TotalAuthFailures, &ps.TotalRateLimits,
+			&createdAt, &updatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan provider state: %w", err)
+		}
+
+		ps.CooldownUntil, _ = time.Parse(time.RFC3339, cooldownUntil)
+		ps.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		ps.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAt)
+		if lastErrorCode.Valid {
+			var code int
+			fmt.Sscanf(lastErrorCode.String, "%d", &code)
+			ps.LastErrorCode = &code
+		}
+		ps.LastErrorMessage = lastErrorMessage.String
+		if lastSuccessAtNull.Valid {
+			t, _ := time.Parse(time.RFC3339, lastSuccessAtNull.String)
+			ps.LastSuccessAt = &t
+		}
+		if lastFailureAtNull.Valid {
+			t, _ := time.Parse(time.RFC3339, lastFailureAtNull.String)
+			ps.LastFailureAt = &t
+		}
+		if adminNotifiedAtNull.Valid {
+			t, _ := time.Parse(time.RFC3339, adminNotifiedAtNull.String)
+			ps.AdminNotifiedAt = &t
+		}
+		states = append(states, &ps)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate provider states: %w", err)
+	}
+
+	return states, nil
 }
 
 // RecordProviderEvent records an audit event for a provider state change.
@@ -325,18 +424,24 @@ func (psm *ProviderStateManager) UpdateProviderStateAfterFailure(providerName st
 	ps.LastFailureAt = &now
 	ps.ConsecutiveFailures++
 	ps.UpdatedAt = now
+	ps.TotalFailures++
 
 	// Determine new state and cooldown
 	if errorCode == 401 || errorCode == 403 {
 		ps.State = ProviderStateAuthFailed
 		ps.CooldownUntil = now.Add(24 * time.Hour)
+		ps.TotalAuthFailures++
 		if err := psm.UpdateProviderState(ps); err != nil {
 			return err
 		}
-		// Notify admin
+		// Record admin notification event
 		if err := psm.RecordProviderEvent(providerName, EventStateTransition,
 			nil, &ps.State, &errorCode, errorMessage, nil, nil); err != nil {
 			slog.Warn("record admin notification event failed", "provider", providerName, "error", err)
+		}
+		// Notify admin
+		if err := psm.notifyAdminIfNeeded(providerName, ps); err != nil {
+			slog.Warn("admin notification failed", "provider", providerName, "error", err)
 		}
 		return nil
 	}
@@ -501,59 +606,4 @@ func ptrToInt(i *int) int {
 		return 0
 	}
 	return *i
-}
-
-// GetAllProviderStates returns all provider states.
-func (psm *ProviderStateManager) GetAllProviderStates() ([]*ProviderState, error) {
-	rows, err := psm.database.Query(`
-		SELECT provider_name, state, cooldown_until, consecutive_failures,
-			last_error_code, last_error_message, last_success_at, last_failure_at,
-			admin_notified_at, retry_count, created_at, updated_at
-		FROM provider_state ORDER BY provider_name`)
-	if err != nil {
-		return nil, fmt.Errorf("query all provider states: %w", err)
-	}
-	defer rows.Close()
-
-	var states []*ProviderState
-	for rows.Next() {
-		var ps ProviderState
-		var cooldownUntil, createdAt, updatedAt string
-		var lastErrorCode, lastErrorMessage sql.NullString
-		var lastSuccessAtNull, lastFailureAtNull, adminNotifiedAtNull sql.NullString
-
-		err := rows.Scan(
-			&ps.ProviderName, &ps.State, &cooldownUntil, &ps.ConsecutiveFailures,
-			&lastErrorCode, &lastErrorMessage, &lastSuccessAtNull, &lastFailureAtNull,
-			&adminNotifiedAtNull, &ps.RetryCount, &createdAt, &updatedAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("scan provider state: %w", err)
-		}
-
-		ps.CooldownUntil, _ = time.Parse(time.RFC3339, cooldownUntil)
-		ps.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
-		ps.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAt)
-		if lastErrorCode.Valid {
-			var code int
-			fmt.Sscanf(lastErrorCode.String, "%d", &code)
-			ps.LastErrorCode = &code
-		}
-		ps.LastErrorMessage = lastErrorMessage.String
-		if lastSuccessAtNull.Valid {
-			t, _ := time.Parse(time.RFC3339, lastSuccessAtNull.String)
-			ps.LastSuccessAt = &t
-		}
-		if lastFailureAtNull.Valid {
-			t, _ := time.Parse(time.RFC3339, lastFailureAtNull.String)
-			ps.LastFailureAt = &t
-		}
-		if adminNotifiedAtNull.Valid {
-			t, _ := time.Parse(time.RFC3339, adminNotifiedAtNull.String)
-			ps.AdminNotifiedAt = &t
-		}
-		states = append(states, &ps)
-	}
-
-	return states, nil
 }
