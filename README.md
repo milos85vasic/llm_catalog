@@ -93,7 +93,8 @@ llm_catalog/
 | Processing status tracking | `processing_status` column on `movie_versions`: created `pending`, flipped to `complete` in the same transaction that writes its streams/assets/subtitles, so a half-built version is retried rather than trusted |
 | Enrichment status tracking | `enrichment_status` column on `movies`: `acceptMovie` decides acceptance, `validateMovie` only decides `complete` vs `partial` |
 | Individual movie re-processing | `POST /api/v1/movies/{id}/reprocess` REST endpoint |
-| Full REST API | Gin Gonic over cleartext HTTP/2 (h2c), 15 routes |
+| Full REST API | Gin Gonic over cleartext HTTP/2 (h2c), 15 routes, described by a machine-readable contract |
+| API contract | [`api/openapi.yaml`](api/openapi.yaml) — OpenAPI 3.1, checked against the router and live responses in CI |
 | Frame extraction | ffmpeg reads the film through the same loopback Range server — no download, no size guard. It samples a bounded opening window (10 frames inside the first ≤120 s of runtime) |
 
 ## Development and test environment

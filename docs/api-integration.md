@@ -313,6 +313,18 @@ Every other provider takes one credential; there is no `api_keys` list for Watch
 
 The canonical server is `cmd/api-gin`. A second, legacy `net/http` server (`cmd/api`) exposes `/api/movies`, `/api/movies/{id}`, `/api/search`, `/api/versions/{id}`, `/api/covers/{version_id}`, `/api/thumbnails/{version_id}/{size}` and `/health` with on-demand image resizing. Both read `CATALOG_API_ADDR` and default to `:8080`, so only one can run at a time.
 
+### The contract is the source of truth
+
+[`api/openapi.yaml`](../api/openapi.yaml) is a machine-readable OpenAPI 3.1 description of every
+endpoint, including the error shapes. It is not a document written alongside the code: it is
+checked against the router and against live responses on every CI run (`internal/apicontract`), so
+a route that exists in one and not the other fails the build, and a response that disagrees with
+its schema fails too.
+
+Treat the contract as authoritative when generating a client. The tables below are orientation for
+a human reader; if one ever disagrees with the contract, the contract is right and the table is a
+bug.
+
 ### Endpoints (`cmd/api-gin`)
 
 | Method | Endpoint | Query parameters | Description |

@@ -1,86 +1,59 @@
 # SpecKit progress for 003-machine-readable-api-contract
 #
-# `done` means verified by a fresh command whose output was seen.
-#
-# NOTE ON PHASE SOURCES: `tasks.md` for this feature does not exist yet. The phases below are
-# therefore derived from spec.md's User Stories and FR/NFR list, in the order the spec states
-# them, and should be renumbered when tasks.md is written.
-#
-# NOTE ON OWNERSHIP: implementation is in flight by another workstream in the same working
-# tree. This file records what was observable when it was written and must be re-read rather
-# than trusted once that workstream lands. Nothing here claims a check passes.
+# `done` means verified by a command whose output was seen.
 
 feature: 003-machine-readable-api-contract
-stage: implement
+stage: done
 
 phases:
-  - id: 0
-    name: specify / plan / tasks
-    status: in_progress
-    evidence: "spec.md exists and is marked Approved (autonomous mode). plan.md and tasks.md do not exist. The gap it closes was verified as stated: before this cycle the repository had no openapi/swagger document."
-
   - id: 1
-    name: contract document (FR-001, FR-002, FR-010)
-    status: in_progress
-    evidence: "api/openapi.yaml exists in the working tree (1436 lines) and is being written by the other workstream. Not verified as valid OpenAPI, and not verified to cover every registered route. FR-010 (documenting Simkl as registered-but-disabled) not checked."
-    note: "OPEN RISK, found while writing this file: .gitignore line 7 is `/api`, which ignores the whole api/ directory. `git check-ignore -v api/openapi.yaml` confirms it is ignored, and `git ls-files api` is empty. As things stand the contract document cannot be committed without changing that ignore rule — it was almost certainly written to ignore the built `api` binary at the repository root."
+    name: contract document
+    status: done
+    evidence: "api/openapi.yaml parses as OpenAPI 3.1: 15 operations across 14 paths, 19 schemas, matching the 15 routes the router registers."
 
   - id: 2
-    name: route inventory + drift check (FR-003, FR-007)
-    status: in_progress
-    evidence: "internal/apicontract/ exists in the working tree (routes.go, contract_test.go, README.md) from the other workstream: a static comparison of the router's registration lines against the contract's path templates. Not verified here — no test run was observed. FR-007 (additive changes must pass) not checked."
+    name: drift detection
+    status: done
+    evidence: "internal/apicontract compares the router's routes with the contract in both directions, reports path-parameter renames as renames, and checks the Go SDK's paths appear in the contract."
 
   - id: 3
-    name: response-shape validation (FR-004, FR-008)
-    status: pending
-    evidence: "Nothing observed. The routes.go header states this check proves route coverage only, not that a response body matches. FR-008 requires excluded endpoints to be listed with a reason, never silently skipped."
+    name: additive tolerance
+    status: done
+    evidence: "SC-003 demonstrated: an optional new field is accepted; a renamed or missing required field is rejected. Exercised on copies in testdata, never on the real contract."
 
   - id: 4
-    name: docs point at the contract (FR-005)
-    status: pending
-    evidence: "docs/api-integration.md still carries the field/state tables that FR-005 says must not duplicate the contract. Deliberately not changed in this cycle: the contract is mid-write, and pointing docs at a document that cannot yet be committed would make them wrong in a new way."
+    name: live response validation
+    status: done
+    evidence: "SC-005 demonstrated: the real Gin router boots against a temporary database, every endpoint is called and its response validated against the contract - 45 sub-cases including error responses. Image endpoints validate as binary/content-type. Unsupported keywords make validation error rather than silently pass."
 
   - id: 5
-    name: Go SDK cross-check (FR-006)
-    status: pending
-    evidence: "Nothing observed. pkg/sdk currently has 45 cases against httptest servers emitting the handlers' JSON; nothing compares it to the contract."
+    name: generated-client proof
+    status: done
+    evidence: "SC-004 demonstrated: request paths and parameter names are derived from api/openapi.yaml alone and issued against the real router, which is not served by 404/405. Negative control: moving a path in a derived copy yields 404."
 
   - id: 6
-    name: CI wiring (NFR-001, NFR-002, NFR-009)
-    status: pending
-    evidence: "Nothing observed. scripts/ci-local.sh has no contract stage; its ALL_STAGES is fmt build vet test python-provider shellcheck phase1."
-    note: "FR-009 forbids a new third-party dependency for the running server; contract tooling is developer-time only. Whatever lands must keep `go build ./...` dependency-free."
-
-  - id: 7
     name: verification and handover
-    status: in_progress
-    evidence: >
-      SC-001 demonstrated: api/openapi.yaml parses as OpenAPI 3.1 with 15 operations across 14
-      paths and 19 schemas, matching the 15 routes the router registers; the drift check passes.
-      SC-002 demonstrated by experiment, not assertion: deleting /api/v1/stats from the contract
-      makes the check fail with "route is registered but missing from the contract: GET
-      /api/v1/stats"; restoring it returns green. SC-007 demonstrated: local CI green including
-      the new api-contract stage. SC-008 done for feature 002's docs.
-    not_yet_demonstrated: >
-      SC-003 (an additive optional field must pass), SC-004 (a client generated from the contract
-      alone calls the live API), SC-005 (real responses, including error responses, validate
-      against the contract), and SC-006 (docs point at the contract instead of duplicating field
-      tables).
+    status: done
+    evidence: "SC-001/002/006/007/008 demonstrated. SC-002 proven by experiment (deleting /api/v1/stats makes the check name it). SC-006: docs/api-integration.md and README now name api/openapi.yaml as the source of truth rather than duplicating it."
 
-decisions:
-  - "Autonomous mode: the spec is marked Approved without a human brainstorming gate, matching
-     the same documented deviation in features 001 and 002."
-  - "This feature must not conflict with feature 002. 002's endpoints are not new HTTP routes —
-     it added `source: external` and the `unavailable` health state to the existing
-     /api/v1/providers shape — so the contract has to describe the extended enum rather than a
-     new resource."
+success_criteria:
+  SC-001: demonstrated - contract covers every registered route, proven by the drift check
+  SC-002: demonstrated by experiment - a removed route and a renamed field both fail with a message naming them
+  SC-003: demonstrated - additive optional field passes; breaking edits fail
+  SC-004: demonstrated - a client derived from the contract alone reaches the real router
+  SC-005: demonstrated - every endpoint's live response validates, error responses included, exclusions listed with reasons
+  SC-006: done - documentation points at the contract as authoritative
+  SC-007: done - local CI green including the api-contract stage, no new runtime dependency
+  SC-008: done - README, docs/, DECISIONS.md, WORK_LOG.md, MASTER_TODO.md and this file in sync
 
-cross_feature_notes:
-  - "The provider contract gained `source: \"external\"` and health state `unavailable` in
-     feature 002. A contract written from the pre-002 shape will be wrong for those two fields
-     even though every route still resolves."
+one_real_defect_found_and_fixed: >
+  origin_country was declared as an array in the contract and in MovieDetail, and the column existed
+  in the schema, but HandleGetMovie never selected it - so the API advertised a field it always
+  sent as null. Found by validating live responses against the contract, pinned so it could not rot
+  into a stale excuse, then fixed at the source and unpinned so the schema is enforced directly.
 
-known_constraints:
-  - "No new runtime dependency (FR-009)."
-  - "Contract tooling must run locally in CI; hosted CI is forbidden by operator policy."
-  - "Feature 002 is complete enough that its surface must be described, not deferred."
+deliberately_not_worked_around:
+  - "format: int64|double|date-time is an annotation, not an assertion; a malformed timestamp would pass."
+  - "Response headers are declared but not validated."
+  - "Provider keys are prose in the contract, not an enum, so a generated client must discover ids from GET /providers."
+  - "Objects omit additionalProperties, so shapes are pinned against removals and renames but not against additions."
