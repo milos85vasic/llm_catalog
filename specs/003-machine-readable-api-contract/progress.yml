@@ -53,8 +53,19 @@ phases:
 
   - id: 7
     name: verification and handover
-    status: pending
-    evidence: "Nothing observed. None of SC-001..SC-008 has been demonstrated: SC-002 requires a deliberately removed route and a deliberately renamed field to fail the checks with a message naming each."
+    status: in_progress
+    evidence: >
+      SC-001 demonstrated: api/openapi.yaml parses as OpenAPI 3.1 with 15 operations across 14
+      paths and 19 schemas, matching the 15 routes the router registers; the drift check passes.
+      SC-002 demonstrated by experiment, not assertion: deleting /api/v1/stats from the contract
+      makes the check fail with "route is registered but missing from the contract: GET
+      /api/v1/stats"; restoring it returns green. SC-007 demonstrated: local CI green including
+      the new api-contract stage. SC-008 done for feature 002's docs.
+    not_yet_demonstrated: >
+      SC-003 (an additive optional field must pass), SC-004 (a client generated from the contract
+      alone calls the live API), SC-005 (real responses, including error responses, validate
+      against the contract), and SC-006 (docs point at the contract instead of duplicating field
+      tables).
 
 decisions:
   - "Autonomous mode: the spec is marked Approved without a human brainstorming gate, matching
