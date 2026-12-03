@@ -1,7 +1,6 @@
 package metadata
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -166,7 +165,7 @@ func TestFallback_TMDBDown_OMDBStillSucceeds(t *testing.T) {
 	enricher := NewEnricher(tmdbClient, omdbClient, nil, nil, nil, nil, nil, psm,
 		config.Scanner{MetadataConfidenceThreshold: 0.7})
 
-	movie, err := enricher.Enrich(context.Background(),
+	movie, err := enricher.Enrich(t.Context(),
 		&parser.ParsedFilename{Title: "Fallback Film", Year: 1994, Confidence: 0.95}, nil)
 
 	if err != nil {
@@ -199,7 +198,7 @@ func TestFallback_AllMetadataDown_ReportsErrorNotPanic(t *testing.T) {
 	enricher := NewEnricher(tmdbClient, omdbClient, nil, nil, nil, nil, nil, psm,
 		config.Scanner{MetadataConfidenceThreshold: 0.7})
 
-	_, err := enricher.Enrich(context.Background(),
+	_, err := enricher.Enrich(t.Context(),
 		&parser.ParsedFilename{Title: "Lost Film", Year: 1999, Confidence: 0.95}, nil)
 	if err == nil {
 		t.Fatal("expected an error when every provider is down")
@@ -256,7 +255,7 @@ func TestFallback_MetadataDown_LLMIdentifiesThenEnriches(t *testing.T) {
 		config.Scanner{MetadataConfidenceThreshold: 0.9})
 
 	// Low parse confidence forces the LLM rung.
-	movie, err := enricher.Enrich(context.Background(),
+	movie, err := enricher.Enrich(t.Context(),
 		&parser.ParsedFilename{Title: "ambiguous", Year: 0, Confidence: 0.2}, nil)
 
 	if err != nil {
@@ -308,7 +307,7 @@ func TestFallback_LLMSucceedsButTMDBHasNoMatch_LLMStaysHealthy(t *testing.T) {
 	enricher := NewEnricher(tmdbClient, nil, nil, nil, nil, nil, llmClient, psm,
 		config.Scanner{MetadataConfidenceThreshold: 0.9})
 
-	_, _ = enricher.Enrich(context.Background(),
+	_, _ = enricher.Enrich(t.Context(),
 		&parser.ParsedFilename{Title: "ambiguous", Year: 0, Confidence: 0.2}, nil)
 
 	llmState, err := psm.GetProviderState("deepseek-primary")
@@ -345,7 +344,7 @@ func TestFallback_CooledProviderIsSkippedNotRetried(t *testing.T) {
 		config.Scanner{MetadataConfidenceThreshold: 0.7})
 
 	for range 5 {
-		_, _ = enricher.Enrich(context.Background(),
+		_, _ = enricher.Enrich(t.Context(),
 			&parser.ParsedFilename{Title: "Anything", Year: 2000, Confidence: 0.95}, nil)
 	}
 
