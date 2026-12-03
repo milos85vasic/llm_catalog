@@ -571,6 +571,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		ThumbnailHighPath: thumbHigh,
 		FramePaths:        strings.Join(framePaths, ","),
 		Fingerprint:       fingerprint,
+		ProcessingStatus:  "complete",
 	}
 	versionID, err := db.InsertVersionTx(tx, versionRow)
 	if err != nil {
