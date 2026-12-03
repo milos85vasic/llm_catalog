@@ -1,0 +1,58 @@
+# SpecKit progress for 002-external-provider-sdk
+#
+# `done` means verified by a fresh command whose output was seen.
+
+feature: 002-external-provider-sdk
+stage: implement
+
+phases:
+  - id: 0
+    name: specify / plan / tasks
+    status: done
+    evidence: "spec.md, plan.md, tasks.md written; the gap verified by grep (nothing imports pkg/plugin; no config section for external providers)"
+
+  - id: 1
+    name: configuration
+    status: in_progress
+    tasks: [T001, T002, T003]
+
+  - id: 2
+    name: runtime loading
+    status: in_progress
+    tasks: [T010, T011, T012, T013, T014, T015, T016]
+
+  - id: 3
+    name: CLI scaffold and verify
+    status: in_progress
+    tasks: [T020, T021, T022, T023, T024, T025]
+
+  - id: 4
+    name: protocol document
+    status: in_progress
+    tasks: [T030, T031]
+
+  - id: 5
+    name: non-Go reference provider
+    status: in_progress
+    tasks: [T040, T041, T042, T043]
+
+  - id: 6
+    name: verification and handover
+    status: pending
+    tasks: [T050, T051, T052, T053, T054, T055]
+
+decisions:
+  - "SuperSpec asks for human approval at phase checkpoints; the operator granted unattended
+     autonomous operation and forbade blocking, so checkpoints are recorded here instead."
+  - "Four workstreams run concurrently on disjoint files: config+runtime (internal/), CLI
+     (cmd/catalog/plugin.go), protocol document (docs/), Python provider (examples/ + CI)."
+
+gap_being_closed: >
+  Feature 001 specified FR-008 ("load external providers from configuration") and did not
+  implement it. Nothing outside pkg/plugin's tests imports the package, so a third party can
+  write a conforming provider that no running catalogue can use. This feature closes that,
+  which is what makes the community-implementation leg real rather than theoretical.
+
+known_constraints:
+  - "Simkl live completion remains deferred; this feature must not claim otherwise."
+  - "Unix-socket providers only; network-exposed plugins are out of scope."

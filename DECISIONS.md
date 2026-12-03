@@ -414,3 +414,72 @@ providers disable <id>` changes the next movie with no restart, and a nil regist
 answers "enabled" so a command without a database keeps the old behaviour.
 
 **Date**: 2026-12-03
+
+## 38. External providers register at startup from configuration, not on demand
+
+**Decision**: the service connects to every configured external provider at startup, fetches
+its manifest with `describe`, validates it, and registers it with `source = "external"` in the
+same registry the built-ins use.
+
+**Rationale**: the registry already owns priority, enable/disable and health, so joining it at
+startup makes an external provider inherit all three instead of growing a parallel code path
+that would drift. Capabilities come from the manifest rather than being probed per call,
+because capability selection happens before any call: the catalogue must know what a provider
+can do in order to decide to talk to it at all, and a round trip per selection would put
+network latency on the hot path.
+
+**Rejected**: lazy registration on first use (failures then surface mid-scan instead of at
+startup, exactly where they are most expensive to diagnose); a separate registry for external
+providers (two registries disagree about what is enabled).
+
+**Date**: 2026-12-03
+
+## 39. A dead external provider is listed as unusable, never silently skipped
+
+**Decision**: an unreachable socket, a manifest that never arrives, or an invalid manifest
+produces a provider entry that reports itself unusable with a reason naming the socket and the
+failure. Startup still succeeds and built-ins are unaffected.
+
+**Rationale**: skipping a misconfigured provider makes it invisible — the operator sees a
+provider list without the one they just configured and has no thread to pull. An entry that
+says "socket /run/x.sock: connection refused" is a fix waiting to happen. It also makes the
+failure isolation testable: SC-004 asserts that startup succeeds *and* that the entry exists.
+
+**Date**: 2026-12-03
+
+## 40. Scaffolds generate working providers, not TODO templates
+
+**Decision**: `catalog plugin scaffold` emits a provider that answers `describe`, `health` and
+one capability, and passes `plugin verify` with no edits.
+
+**Rationale**: a skeleton full of `TODO`s violates the project's no-placeholder rule and, worse,
+teaches the wrong shape: the first thing an author would have to do is work out what a valid
+manifest looks like. A working provider is a smaller document than a spec and a better one,
+because it can be run. CI treats the generated output as a test subject, so the scaffold cannot
+silently rot away from the protocol.
+
+**Date**: 2026-12-03
+
+## 41. `plugin verify` talks to a socket, never imports our Go packages
+
+**Decision**: verification is a CLI command that connects to a provider by socket path and runs
+the conformance suite, rather than a Go library a plugin author is expected to import.
+
+**Rationale**: the command exists for people who do not have this repository as a dependency —
+that is the entire point of a language-independent protocol. A library-only entry point would
+force a Python or Rust author to stand up a Go toolchain to check conformance, which is a
+strange price for proving independence from Go.
+
+**Date**: 2026-12-03
+
+## 42. The non-Go reference provider uses the Python standard library only
+
+**Decision**: `examples/providers/python/provider.py` depends on nothing outside the standard
+library.
+
+**Rationale**: its job is to prove the protocol is language-independent, not to demonstrate a
+framework. A `pip install` step in CI introduces a third-party availability dependency into the
+one test that is supposed to prove independence — it could go red for reasons unrelated to the
+protocol.
+
+**Date**: 2026-12-03
