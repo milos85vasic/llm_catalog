@@ -293,6 +293,21 @@ func (s *SimklClient) get(ctx context.Context, endpoint string) ([]byte, error) 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		// Simkl answers 412 with {"error":"client_id_failed"} when the configured
+		// credential is not a valid Simkl app key. That is an operator problem, not
+		// a code path, so say so plainly: a bare "simkl status 412" sends whoever
+		// reads the log looking for a bug in the request instead of at the config.
+		if resp.StatusCode == http.StatusPreconditionFailed {
+			body, _ := io.ReadAll(resp.Body)
+			if strings.Contains(string(body), "client_id_failed") {
+				return nil, fmt.Errorf(
+					"simkl rejected the credential (client_id_failed): configure a Simkl app key "+
+						"from simkl.com in simkl.client_id; it is not interchangeable with the Trakt client id: %w",
+					&providerStatusError{provider: "simkl", code: resp.StatusCode})
+			}
+			return nil, fmt.Errorf("simkl precondition failed (412): %s: %w",
+				strings.TrimSpace(string(body)), &providerStatusError{provider: "simkl", code: resp.StatusCode})
+		}
 		return nil, &providerStatusError{provider: "simkl", code: resp.StatusCode}
 	}
 

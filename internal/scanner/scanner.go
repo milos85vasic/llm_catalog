@@ -240,6 +240,15 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 		slog.Error("scan error", "error", err)
 	}
 
+	// Reconcile orphans again: a movie committed by phase 1 whose version write
+	// failed leaves an unreachable row. Doing this only at scan start would leave it
+	// until the next run, so close the window within this scan.
+	if removed, err := db.DeleteOrphanMovies(s.database); err != nil {
+		slog.Warn("post-scan orphan reconciliation failed", "error", err)
+	} else if removed > 0 {
+		slog.Info("reclaimed movie rows left by failed writes", "count", removed)
+	}
+
 	discSkipped, unidentifiedSkipped := s.skipCounts()
 	if ctx.Err() != nil {
 		slog.Warn("scan interrupted", "processed", s.processedCount(),
@@ -1299,21 +1308,57 @@ func (s *Scanner) upsertMovie(ctx context.Context, row db.MovieRow) (int64, erro
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
 
-	tx, err := s.database.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("begin movie tx: %w", err)
-	}
-	defer tx.Rollback()
+	var lastErr error
+	for attempt := 1; attempt <= writeRetryAttempts; attempt++ {
+		tx, err := s.database.BeginTx(ctx, nil)
+		if err != nil {
+			if isBusyLock(err) && attempt < writeRetryAttempts {
+				lastErr = err
+				time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+				continue
+			}
+			return 0, fmt.Errorf("begin movie tx: %w", err)
+		}
 
-	id, err := db.UpsertMovieTx(tx, row)
-	if err != nil {
-		return 0, fmt.Errorf("upsert movie: %w", err)
+		id, upErr := db.UpsertMovieTx(tx, row)
+		if upErr != nil {
+			_ = tx.Rollback()
+			if isBusyLock(upErr) && attempt < writeRetryAttempts {
+				lastErr = upErr
+				time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+				continue
+			}
+			return 0, fmt.Errorf("upsert movie: %w", upErr)
+		}
+		if err := tx.Commit(); err != nil {
+			_ = tx.Rollback()
+			if isBusyLock(err) && attempt < writeRetryAttempts {
+				lastErr = err
+				time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+				continue
+			}
+			return 0, fmt.Errorf("commit movie tx: %w", err)
+		}
+		return id, nil
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit movie tx: %w", err)
-	}
-	return id, nil
+	return 0, fmt.Errorf("upsert movie failed after %d attempts: %w", writeRetryAttempts, lastErr)
 }
+
+// isBusyLock reports whether err is SQLite lock contention (SQLITE_BUSY / 5).
+//
+// Write transactions are serialised in-process by dbMu, but provider-health updates
+// share the same SQLite file and connection pool, so under a parallel scan a writer
+// can still time out. Losing an entire file to a transient lock is not acceptable.
+func isBusyLock(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
+}
+
+// writeRetryAttempts bounds how many times a contended write is retried.
+const writeRetryAttempts = 5
 
 // withWriteTx runs fn inside one short write transaction, serialised by dbMu.
 //
@@ -1324,19 +1369,39 @@ func (s *Scanner) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) er
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
 
-	tx, err := s.database.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
+	var lastErr error
+	for attempt := 1; attempt <= writeRetryAttempts; attempt++ {
+		tx, err := s.database.BeginTx(ctx, nil)
+		if err != nil {
+			if isBusyLock(err) && attempt < writeRetryAttempts {
+				lastErr = err
+				time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+				continue
+			}
+			return fmt.Errorf("begin tx: %w", err)
+		}
 
-	if err := fn(tx); err != nil {
-		return err
+		if runErr := fn(tx); runErr != nil {
+			_ = tx.Rollback()
+			if isBusyLock(runErr) && attempt < writeRetryAttempts {
+				lastErr = runErr
+				time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+				continue
+			}
+			return runErr
+		}
+		if err := tx.Commit(); err != nil {
+			_ = tx.Rollback()
+			if isBusyLock(err) && attempt < writeRetryAttempts {
+				lastErr = err
+				time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+				continue
+			}
+			return fmt.Errorf("commit tx: %w", err)
+		}
+		return nil
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
-	}
-	return nil
+	return fmt.Errorf("write tx failed after %d attempts: %w", writeRetryAttempts, lastErr)
 }
 
 // insertAssetsTx records the generated assets for a version.
