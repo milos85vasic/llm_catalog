@@ -317,3 +317,50 @@ fixture (`tools/simklfixture` + `cmd/devsimkl` + compose profile).
 - 72 movies are `partial`: obscure titles genuinely absent from TMDB/OMDB.
 - 1 of 866 versions is unreadable media (`ffprobe: Invalid data found`); `analyzed_at IS
   NULL` marks it.
+
+---
+
+## Cycle: Simkl local instance as a submodule; probe; cooldown reset (2026-12-03, night)
+
+### Delivered
+- **`submodules/simkl-service`** — a standalone Simkl-compatible HTTP service in its own
+  repository (tests, dataset, Makefile, Dockerfile). Obtained as a submodule, built,
+  configured and **running** on `127.0.0.1:19920` with 5 records.
+- **`catalog providers probe <id>`** — exercises one provider and one call, dispatching by
+  capability, so "broken base URL", "rejected credential" and "honest no-records" are three
+  distinguishable outcomes instead of one silent skip in a scan log.
+- **`Registry.Lookup`** — reaches a provider regardless of enablement, which admin paths need
+  because every new provider starts disabled.
+- **Enabling clears the persisted cooldown**, in both CLI and API. Without it, an operator who
+  fixes a credential is ignored for 24 hours — which looks exactly like a bug.
+- **`CATALOG_CONFIG`** selects the config file, so running against a local instance never
+  means editing the production config and remembering to edit it back.
+
+### Verified
+- The running instance's request log shows `GET /redirect?…tmdb=42194` immediately followed by
+  `GET /movies/53996` — the real client's resolve-then-fetch flow, against a real process.
+- `providers probe simkl --tmdb 42194` returns the instance's answer and reports a healthy
+  no-match as such.
+- CI PASS; catalogue integrity unchanged (680 movies / 866 versions / 0 duplicate rows /
+  0 orphans). Simkl restored to disabled, which is its correct production state.
+
+### Three defects found and fixed at the cause
+1. `providers probe` assumed every provider is a `Searcher` and told Simkl it had no search
+   capability. Providers are not interchangeable — the probe now dispatches by capability.
+2. A disabled provider could not be reached at all, because `ByCapability` (correctly) hides
+   it. Enablement gates calls; it must not hide the implementation.
+3. My own stale binary wasted a debugging cycle: `go build ./...` type-checks but writes no
+   executable, so the CLI ran code from before the fix. Rebuilding with `-o` resolved it, and
+   the isolated unit test (`TestClearFailureState_MakesProviderReadyAgain`) proved the logic
+   was right all along.
+
+### Open finding (measured, not fixed)
+`movie_versions` id 3420 (Tekken, movie 2406) points at a file the walk no longer enumerates.
+It is the single such row in the catalogue (`1` version has no matching `scan_state` row). I
+caused the state row to be deleted while testing, and the file never came back — so either it
+was removed from the share, or its directory intermittently fails to list.
+
+Deliberate decision: **no automatic deletion.** With one row and an unknown cause, deleting
+rows for files that temporarily fail to list would destroy legitimate catalogue data on a
+transient SMB error. The safe next step is to record listing failures and reconcile only
+against a confirmed-empty directory listing, not against absence.

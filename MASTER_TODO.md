@@ -530,3 +530,15 @@ so disc chunks and unidentifiable files are observable instead of silently catal
   git-ignored. `catalog-scan` is hand-written source and stays versioned.
 - Empty leftover dirs (`internal/search`, `internal/validation`, `internal/api`
   root) removed — they contained no files.
+
+## Open findings (recorded, deliberately not fixed)
+
+- [ ] Vanished-file reconciliation. `movie_versions` can outlive the file it points at: after
+      `scan_state` for a path is removed, `rescan` never re-enumerates it and the version row
+      survives. Measured: 1 row (movie 2406, Tekken). No automatic deletion is right until
+      listing failures are distinguished from genuine removal — a transient SMB error must not
+      destroy catalogue rows.
+- [ ] Simkl live completion (deferred by operator): needs a real Simkl application key.
+      Everything except `api.simkl.com` itself is now exercised against
+      `submodules/simkl-service`.
+- [ ] `fcm-router` points at localhost:19280, which is not running. DeepSeek primary covers it.
