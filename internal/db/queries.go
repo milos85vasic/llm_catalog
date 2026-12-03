@@ -594,6 +594,58 @@ func UpdateProcessingStatusTx(tx *sql.Tx, versionID int64, status string) error 
 	return nil
 }
 
+// DeleteVersionDataForFileTx removes any existing version rows for a file, along
+// with their dependent rows, so re-processing cannot create a duplicate version.
+//
+// Root cause it fixes: InsertVersionTx inserted unconditionally, so when a scan was
+// interrupted after phase 2 the row stayed 'pending' with no children; the next
+// scan saw "not complete" and inserted a SECOND row for the same file. A live
+// catalogue had 13 such pairs (same fingerprint, one pending and empty, one
+// complete and owning every child), and 13 movies had an inflated total_versions.
+//
+// Children are deleted first because the foreign keys are enforced and there is no
+// ON DELETE CASCADE.
+func DeleteVersionDataForFileTx(tx *sql.Tx, movieID int64, filePath string) (int64, error) {
+	rows, err := tx.Query(
+		`SELECT id FROM movie_versions WHERE movie_id = ? AND file_path = ?`, movieID, filePath)
+	if err != nil {
+		return 0, fmt.Errorf("find existing versions for %q: %w", filePath, err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan version id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterate version ids: %w", err)
+	}
+	rows.Close()
+
+	for _, id := range ids {
+		if _, err := tx.Exec(`DELETE FROM subtitle_version_matches WHERE version_id = ?`, id); err != nil {
+			return 0, fmt.Errorf("delete subtitle matches for version %d: %w", id, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM subtitles WHERE version_id = ?`, id); err != nil {
+			return 0, fmt.Errorf("delete subtitles for version %d: %w", id, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM assets WHERE version_id = ?`, id); err != nil {
+			return 0, fmt.Errorf("delete assets for version %d: %w", id, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM video_streams WHERE version_id = ?`, id); err != nil {
+			return 0, fmt.Errorf("delete streams for version %d: %w", id, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM movie_versions WHERE id = ?`, id); err != nil {
+			return 0, fmt.Errorf("delete version %d: %w", id, err)
+		}
+	}
+	return int64(len(ids)), nil
+}
+
 // RefreshTotalVersionsTx recomputes movies.total_versions from the version table.
 //
 // A counter incremented on every upsert drifts as soon as a file is re-processed,
@@ -699,12 +751,91 @@ func Migrate(database *sql.DB) error {
 		return err
 	}
 
+	if err := dedupeVersions(database); err != nil {
+		return err
+	}
+
 	if _, err := database.Exec(
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_version_path ON assets(version_id, path)`,
 	); err != nil {
 		return fmt.Errorf("create unique assets index: %w", err)
 	}
 
+	// One version row per (movie, file): re-processing must replace, not append.
+	if _, err := database.Exec(
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_versions_movie_path ON movie_versions(movie_id, file_path)`,
+	); err != nil {
+		return fmt.Errorf("create unique versions index: %w", err)
+	}
+
+	return nil
+}
+
+// dedupeVersions collapses duplicate version rows for the same (movie_id, file_path).
+//
+// Keeps the row that actually owns data: preferentially a 'complete' row, else the
+// one with children, else the newest. Rows are only deleted when they have no
+// dependent rows, so nothing can be orphaned.
+func dedupeVersions(database *sql.DB) error {
+	var exists int
+	if err := database.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='movie_versions'`,
+	).Scan(&exists); err != nil {
+		return fmt.Errorf("check movie_versions table: %w", err)
+	}
+	if exists == 0 {
+		return nil
+	}
+
+	rows, err := database.Query(`
+		SELECT movie_id, file_path FROM movie_versions
+		GROUP BY movie_id, file_path HAVING COUNT(*) > 1`)
+	if err != nil {
+		return fmt.Errorf("find duplicate versions: %w", err)
+	}
+	type pair struct {
+		movieID  int64
+		filePath string
+	}
+	var pairs []pair
+	for rows.Next() {
+		var pr pair
+		if err := rows.Scan(&pr.movieID, &pr.filePath); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan duplicate version pair: %w", err)
+		}
+		pairs = append(pairs, pr)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate duplicate versions: %w", err)
+	}
+	rows.Close()
+
+	for _, pr := range pairs {
+		// Rank: complete first, then rows that own children, then newest.
+		var keep int64
+		err := database.QueryRow(`
+			SELECT v.id FROM movie_versions v
+			WHERE v.movie_id = ? AND v.file_path = ?
+			ORDER BY (v.processing_status = 'complete') DESC,
+			         (EXISTS (SELECT 1 FROM video_streams s WHERE s.version_id = v.id)) DESC,
+			         (EXISTS (SELECT 1 FROM assets a WHERE a.version_id = v.id)) DESC,
+			         v.id DESC
+			LIMIT 1`, pr.movieID, pr.filePath).Scan(&keep)
+		if err != nil {
+			return fmt.Errorf("choose surviving version for %q: %w", pr.filePath, err)
+		}
+		if _, err := database.Exec(`
+			DELETE FROM movie_versions
+			WHERE movie_id = ? AND file_path = ? AND id <> ?
+			  AND NOT EXISTS (SELECT 1 FROM video_streams s WHERE s.version_id = movie_versions.id)
+			  AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.version_id = movie_versions.id)
+			  AND NOT EXISTS (SELECT 1 FROM subtitles t WHERE t.version_id = movie_versions.id)`,
+			pr.movieID, pr.filePath, keep); err != nil {
+			return fmt.Errorf("delete duplicate versions for %q: %w", pr.filePath, err)
+		}
+	}
 	return nil
 }
 

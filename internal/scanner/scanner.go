@@ -1013,6 +1013,14 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	// are separate versions and must not share a frames directory.
 	var versionID int64
 	if err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		// Replace, never append: an interrupted run leaves a 'pending' row for this
+		// file, and reprocessing used to add a second row instead of reusing it.
+		if replaced, err := db.DeleteVersionDataForFileTx(tx, movieID, filePath); err != nil {
+			return fmt.Errorf("replace existing version: %w", err)
+		} else if replaced > 0 {
+			slog.Debug("replacing existing version rows for file", "path", filePath, "count", replaced)
+		}
+
 		id, err := db.InsertVersionTx(tx, versionRow)
 		if err != nil {
 			return fmt.Errorf("insert version: %w", err)

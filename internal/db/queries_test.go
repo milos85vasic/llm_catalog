@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -516,17 +517,21 @@ func TestCountVersionsByMovie(t *testing.T) {
 		t.Fatalf("UpsertMovieTx returned error: %v", err)
 	}
 
+	// Three versions of one film are three *different files*: distinct paths and
+	// distinct fingerprints. Reusing one path here only worked because there was no
+	// uniqueness guarantee; movie_versions now enforces one row per (movie, file).
 	for i := 0; i < 3; i++ {
+		fileName := fmt.Sprintf("The Gate (2023) - copy %d.mkv", i+1)
 		versionRow := VersionRow{
 			MovieID:       movieID,
 			EndpointID:    "synology-home",
 			DirectoryPath: "/Филмови/Домаћи/The Gate (2023)",
-			FilePath:      "/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
-			RemoteURL:     "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/The Gate (2023).mkv",
+			FilePath:      "/Филмови/Домаћи/The Gate (2023)/" + fileName,
+			RemoteURL:     "smb://synology4.local/data18/Филмови/Домаћи/The Gate (2023)/" + fileName,
 			Quality:       "1080p",
 			QualityLabel:  "1080p WEB-DL",
 			QualityScore:  85,
-			Fingerprint:   "abc123",
+			Fingerprint:   fmt.Sprintf("abc123-%d", i+1),
 		}
 		_, err = InsertVersionTx(tx, versionRow)
 		if err != nil {
