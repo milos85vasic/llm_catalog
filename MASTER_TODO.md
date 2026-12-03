@@ -30,10 +30,13 @@ as PASSED below.
 | W14 | Provider API endpoints + `provider_settings` persistence | main | [x] |
 | W15 | Out-of-process plugin protocol (`pkg/plugin`) | main | [x] |
 | W16 | Typed Go SDK (`pkg/sdk`) + `cmd/smoketest` | main | [x] |
-| W17 | Install an external plugin from configuration | — | [ ] |
+| W17 | Install an external plugin from configuration | main | [x] |
 | W18 | Drive enrichment **order** from the registry | — | [ ] |
 | W19 | Run `cmd/smoketest` against a live instance as part of the gate | — | [ ] |
 | W20 | Reconcile `specs/001-…/tasks.md` with what landed (44 boxes unchecked) | — | [ ] |
+| W21 | Call a registered external provider from the scan's enrichment path | — | [ ] |
+| W22 | Reconcile `specs/002-external-provider-sdk/tasks.md` with what landed | — | [ ] |
+| W23 | Print `plugin` and `providers` in `catalog`'s own usage text | — | [ ] |
 
 ## Bugs found and fixed this cycle
 
@@ -418,13 +421,33 @@ Feature spec, plan and task list: `specs/001-provider-sdk-architecture/`.
       timeout, protocol-violation and `ErrUnsupported` error types
 - [x] `plugin.Client` presents a socket-backed provider as `provider.Provider`
 - [x] Reference `plugin.Serve` server
-- [x] Reusable `plugin.ConformanceSuite`, run against a compiled plugin subprocess over a
+- [x] Reusable `plugin.Suite`, run against a compiled plugin subprocess over a
       real socket, including hostile cases (id mismatch, oversized line, hung call,
       absent socket)
-- [ ] A configuration key and loader that install an external provider, and list it as
-      `source: external` in the API (FR-008)
+- [x] A configuration key and loader that install an external provider, and list it as
+      `source: external` in the API (FR-008) — `external_providers` in `internal/config`,
+      `RegisterExternal` in `internal/providerruntime`, called from the tail of
+      `RegisterDefaults` so the built-in duplicate check covers externals too
+- [x] A provider that cannot be loaded is registered as an unusable entry with the socket and
+      the failure in its health reason, instead of being skipped or failing startup
+- [x] `provider.HealthUnavailable` (`unavailable`) — registered but cannot be used — kept
+      distinct from `HealthDisabled`, which records an operator's decision
+- [x] `provider.AllHealthStates()` + `provider.HealthState.Valid()` as the single health
+      vocabulary, replacing three inline copies (`pkg/plugin/client.go`,
+      `pkg/plugin/conformance.go`, `cmd/catalog/plugin.go`)
+- [x] `catalog plugin verify --socket <path>` — ten named conformance checks over the wire,
+      exit non-zero on any failure
+- [x] `catalog plugin scaffold <dir> --language go|python` — runnable skeleton that passes
+      `verify` unedited; refuses a non-empty directory without `--force`
+- [x] `docs/providers/plugin-protocol.md` — normative protocol v1, 762 lines
+- [x] `examples/providers/python/` — stdlib-only reference provider; CI starts it and holds it
+      to the same suite, failing rather than skipping when `python3` is absent
 - [ ] Gating plugin results through the same acceptance rules as built-ins — those rules
       live in `internal/metadata` and do not consume `pkg/provider` providers today
+- [ ] Call a registered external provider during a scan. It is loaded, listed with
+      `source: external`, ordered by priority and reachable through
+      `catalog providers probe <id>`, but the enricher's stages are hard-coded and never query
+      `Registry.ByCapability`. This is what stands between "installed" and "used"
 
 ### SDK
 - [x] `sdk.New` + `Movies`, `Versions`, `Providers`, `Assets` services; `*APIError` with
@@ -450,6 +473,38 @@ Feature spec, plan and task list: `specs/001-provider-sdk-architecture/`.
 - [x] SuperSpec extension v1.0.2 with `speckit.superspec.{status,brainstorm,tasks,execute,review}`
 - [x] `specs/001-provider-sdk-architecture/{spec,plan,tasks}.md`
 - [ ] `tasks.md` still shows 44 unchecked boxes for work that has landed; reconcile it
+- [x] `specs/002-external-provider-sdk/{spec,plan,tasks}.md` + `progress.yml`
+- [x] `specs/003-machine-readable-api-contract/spec.md` + `progress.yml`
+
+### Feature 002 — external provider SDK (runtime loading)
+
+See `specs/002-external-provider-sdk/progress.yml` for phase-level status and evidence.
+
+- [x] Config section, runtime loading, `source: external`, unusable-entry isolation
+- [x] `catalog plugin verify` / `catalog plugin scaffold`
+- [x] Normative protocol document, Python reference provider in CI
+- [x] Live: listed as `external`, probe returns candidates, 10/10 conformance against the real
+      Python process, startup survives a dead socket with `state=unavailable`
+- [ ] SC-002 as written ("observably called during enrichment") — demonstrated with
+      `catalog providers probe`, not with enrichment, because enrichment does not consult the
+      registry yet
+- [ ] SC-006 (disabling stops enrichment calls) — proven at the enrichment-gate and API level
+      and by the API persisting the switch; not observed across a full scan, because `rescan`
+      skips unchanged files so most of the catalogue never reaches a provider either way
+- [ ] SC-007's full rescan of both SMB endpoints was not re-run for this feature: the change is
+      additive and off by default, but the criterion as written is unmet
+- [ ] `specs/002-external-provider-sdk/tasks.md` boxes are unreconciled (W22)
+
+### Feature 003 — machine-readable API contract (in flight)
+
+Spec approved; `progress.yml` created. Implementation is being carried out by another
+workstream in the same tree (`internal/apicontract/`, untracked at the time of writing), so this
+backlog records the spec's open criteria rather than a status that would go stale in minutes.
+
+- [x] `specs/003-machine-readable-api-contract/spec.md`
+- [ ] `tasks.md` does not exist yet; the plan of record is the spec's FR/NFR list
+- [ ] Route-inventory drift check, OpenAPI document, response-shape validation, SDK cross-check
+- [ ] `docs/` pointing at the contract instead of duplicating field tables (FR-005)
 
 ## Known gaps (honest)
 
@@ -459,8 +514,10 @@ Feature spec, plan and task list: `specs/001-provider-sdk-architecture/`.
 - `fcm-router` (the free-model LLM fallback) points at `localhost:19280`, which is not
   running on this host; it stays in cooldown. DeepSeek is unaffected.
 - Phase 2 clients do not exist. FTP/NFS/HTTPS/WebDAV endpoints are future work.
-- No process loads an out-of-tree provider from configuration: `pkg/plugin` is a tested
-  library with no caller.
+- An out-of-tree provider **is** installed by configuration now, but a scan does not call it:
+  the enrichment stages in `internal/metadata` do not import `pkg/provider`. Until they do, an
+  external provider is listed, ordered and probeable (`catalog providers probe <id>`) and
+  nothing more, and its results are not gated by `acceptMovie`.
 - Registry priority is persisted and visible but not obeyed by a scan — only enablement
   crosses into enrichment today.
 

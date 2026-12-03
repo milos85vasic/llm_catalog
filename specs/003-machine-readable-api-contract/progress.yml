@@ -1,0 +1,75 @@
+# SpecKit progress for 003-machine-readable-api-contract
+#
+# `done` means verified by a fresh command whose output was seen.
+#
+# NOTE ON PHASE SOURCES: `tasks.md` for this feature does not exist yet. The phases below are
+# therefore derived from spec.md's User Stories and FR/NFR list, in the order the spec states
+# them, and should be renumbered when tasks.md is written.
+#
+# NOTE ON OWNERSHIP: implementation is in flight by another workstream in the same working
+# tree. This file records what was observable when it was written and must be re-read rather
+# than trusted once that workstream lands. Nothing here claims a check passes.
+
+feature: 003-machine-readable-api-contract
+stage: implement
+
+phases:
+  - id: 0
+    name: specify / plan / tasks
+    status: in_progress
+    evidence: "spec.md exists and is marked Approved (autonomous mode). plan.md and tasks.md do not exist. The gap it closes was verified as stated: before this cycle the repository had no openapi/swagger document."
+
+  - id: 1
+    name: contract document (FR-001, FR-002, FR-010)
+    status: in_progress
+    evidence: "api/openapi.yaml exists in the working tree (1436 lines) and is being written by the other workstream. Not verified as valid OpenAPI, and not verified to cover every registered route. FR-010 (documenting Simkl as registered-but-disabled) not checked."
+    note: "OPEN RISK, found while writing this file: .gitignore line 7 is `/api`, which ignores the whole api/ directory. `git check-ignore -v api/openapi.yaml` confirms it is ignored, and `git ls-files api` is empty. As things stand the contract document cannot be committed without changing that ignore rule — it was almost certainly written to ignore the built `api` binary at the repository root."
+
+  - id: 2
+    name: route inventory + drift check (FR-003, FR-007)
+    status: in_progress
+    evidence: "internal/apicontract/ exists in the working tree (routes.go, contract_test.go, README.md) from the other workstream: a static comparison of the router's registration lines against the contract's path templates. Not verified here — no test run was observed. FR-007 (additive changes must pass) not checked."
+
+  - id: 3
+    name: response-shape validation (FR-004, FR-008)
+    status: pending
+    evidence: "Nothing observed. The routes.go header states this check proves route coverage only, not that a response body matches. FR-008 requires excluded endpoints to be listed with a reason, never silently skipped."
+
+  - id: 4
+    name: docs point at the contract (FR-005)
+    status: pending
+    evidence: "docs/api-integration.md still carries the field/state tables that FR-005 says must not duplicate the contract. Deliberately not changed in this cycle: the contract is mid-write, and pointing docs at a document that cannot yet be committed would make them wrong in a new way."
+
+  - id: 5
+    name: Go SDK cross-check (FR-006)
+    status: pending
+    evidence: "Nothing observed. pkg/sdk currently has 45 cases against httptest servers emitting the handlers' JSON; nothing compares it to the contract."
+
+  - id: 6
+    name: CI wiring (NFR-001, NFR-002, NFR-009)
+    status: pending
+    evidence: "Nothing observed. scripts/ci-local.sh has no contract stage; its ALL_STAGES is fmt build vet test python-provider shellcheck phase1."
+    note: "FR-009 forbids a new third-party dependency for the running server; contract tooling is developer-time only. Whatever lands must keep `go build ./...` dependency-free."
+
+  - id: 7
+    name: verification and handover
+    status: pending
+    evidence: "Nothing observed. None of SC-001..SC-008 has been demonstrated: SC-002 requires a deliberately removed route and a deliberately renamed field to fail the checks with a message naming each."
+
+decisions:
+  - "Autonomous mode: the spec is marked Approved without a human brainstorming gate, matching
+     the same documented deviation in features 001 and 002."
+  - "This feature must not conflict with feature 002. 002's endpoints are not new HTTP routes —
+     it added `source: external` and the `unavailable` health state to the existing
+     /api/v1/providers shape — so the contract has to describe the extended enum rather than a
+     new resource."
+
+cross_feature_notes:
+  - "The provider contract gained `source: \"external\"` and health state `unavailable` in
+     feature 002. A contract written from the pre-002 shape will be wrong for those two fields
+     even though every route still resolves."
+
+known_constraints:
+  - "No new runtime dependency (FR-009)."
+  - "Contract tooling must run locally in CI; hosted CI is forbidden by operator policy."
+  - "Feature 002 is complete enough that its surface must be described, not deferred."

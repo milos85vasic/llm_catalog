@@ -347,6 +347,7 @@ runner never reads or prints either file.
 | `build` | `go build ./...` succeeds |
 | `vet` | `go vet ./...` succeeds |
 | `test` | `go test ./... -count=1` passes, or `go test -race ./... -count=1` when `--race` is given |
+| `python-provider` | Starts `examples/providers/python/provider.py` as a real subprocess on a real Unix socket and holds it to `pkg/plugin`'s conformance suite (`go test ./examples/providers/python/ -count=1 -v`). Missing `python3` **fails** the stage rather than skipping it: it is the only evidence that the socket protocol is language independent, and a skipped stage proves nothing |
 | `shellcheck` | `shellcheck test_phase1.sh catalog-scan` passes. If `shellcheck` is not installed this is reported as **SKIP**, not as a pass |
 | `phase1` | `./test_phase1.sh`, **only when `--phase1` is passed** |
 
@@ -371,7 +372,8 @@ Useful flags on `scripts/ci-local.sh` directly:
 ```bash
 ./scripts/ci-local.sh --race       # go test -race ./... -count=1
 ./scripts/ci-local.sh --verbose    # echo each command and print the Go version
-./scripts/ci-local.sh --only test  # run a single stage (fmt|build|vet|test|shellcheck|phase1)
+./scripts/ci-local.sh --only test  # run a single stage
+                                   # (fmt|build|vet|test|python-provider|shellcheck|phase1)
 ./scripts/ci-local.sh --help       # usage
 ```
 

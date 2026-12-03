@@ -4,8 +4,9 @@
 # artifact — it is intentionally versioned.
 # ---------------------------------------------------------------------------
 /catalog
-/api
 /api-gin
+# Note: there is deliberately no /api rule. api/ now holds the OpenAPI contract, which is
+# source and must be versioned. Build output belongs in bin/, which is already ignored.
 bin/
 dist/
 build/

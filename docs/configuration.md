@@ -175,6 +175,57 @@ Frame extraction does **not** require downloading the file: ffmpeg reads it thro
 | timeout_seconds | int | Request timeout |
 | rate_limit_per_second | int | Max Simkl requests/sec |
 
+### external_providers (list)
+
+Out-of-process providers loaded at startup. **Optional**: an absent section means no external
+providers, which is exactly the behaviour every deployment had before the key existed.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| id | string | **Required.** The key the provider is registered, listed and addressed under, and the key the persisted enable/priority overrides are stored against. It must equal the `id` the provider declares in its own `describe` manifest — a mismatch is refused at load, naming both values |
+| socket | string | **Required.** Unix socket path the provider listens on. No default: guessing one would connect the service to whichever process happened to own it. Resolved like every other path in `internal/config` (`~` expands, relative paths resolve against the working directory then become absolute). No warning is raised for `/tmp` the way storage paths raise one — a socket there is legitimate and holds no catalogue data |
+| priority | int | Ordering key among providers sharing a capability; lower runs first. `0` or absent means unset and resolves to `DefaultExternalPriority` (70), which places a community provider after every built-in (`tmdb` 10 … `fanart` 60) and before the LLM fallback (100). Use `1` for the front of the queue; `0` cannot be expressed |
+| enabled | bool | **Starting** state only. Absent means enabled — naming a provider in this list is the statement that it should be used. The field is a pointer, so an absent key stays distinguishable from an explicit `false` and a provider can be pre-provisioned switched off. A later `PATCH /api/v1/providers/{id}` is persisted and applied **over** this value, so a provider disabled through the API stays disabled across a restart |
+
+Validation is shape-only. `validate()` rejects an entry with no `id`, an entry with no
+`socket`, and two entries claiming one `id` (naming both), and applies the priority default.
+It never dials or stats a socket: a provider being down is a runtime condition the service
+reports as an `unavailable` registry entry, not a reason to refuse to start.
+
+Precedence for the enabled flag, highest first: a persisted `provider_settings` override
+(written by `PATCH /api/v1/providers/{id}` or `catalog providers enable|disable <id>`) → this
+`enabled` key → enabled.
+
+What happens to a configured provider at startup:
+
+- The socket is dialled, `describe` is fetched and the manifest validated (non-empty id, a
+  protocol version this build speaks, a known capability vocabulary, and every declared
+  capability backed by a v1 method). Bounded by a 5 s per-provider budget, so a peer that
+  accepts and never answers cannot hang startup.
+- On success it is registered with `source: "external"` and appears in
+  `GET /api/v1/providers` beside the built-ins.
+- On failure the service still starts and the provider is still listed, with
+  `health.state: "unavailable"` and the socket and failure in `health.reason`. It declares no
+  capabilities, so nothing routes work to it. This is distinct from `"disabled"`, which
+  would say an operator switched it off.
+- A duplicate id — including one that collides with a built-in — **fails startup** and names
+  both sides. Two providers claiming one identity is the one condition no ordering can
+  resolve honestly.
+
+```yaml
+external_providers:
+  - id: python-reference
+    socket: /run/user/1000/llm-catalog-python.sock
+    priority: 70
+    enabled: true
+```
+
+See [`providers/plugin-protocol.md`](providers/plugin-protocol.md) for the protocol a provider
+must speak, and `examples/providers/python/` for a working one. A registered external provider
+is listed, ordered and probeable with `catalog providers probe <id>`, but the scan's enrichment
+stages in `internal/metadata` do not consult the registry yet, so it is not called during a
+scan.
+
 ### llm
 
 Client wiring only. `internal/llm` takes its HTTP timeout and retry budget from `llm.yaml`'s `execution:` block, not from here.
@@ -294,6 +345,7 @@ execution:
 - `logging.level`, `logging.format`, `logging.rotate_max_size_mb` and `logging.rotate_max_backups` are parsed but unused. Only `logging.output` has an effect — and only on the resolved path that `storage.logs_dir` is derived from, not on where records go (stderr).
 - `tmdb.enable_omdb_fallback` is parsed and never read: the OMDB stage depends only on OMDB having a key, not on this flag.
 - `provider_state.total_requests` and the token counters are written by the LLM client only, so metadata providers keep `total_requests = 0`; `total_rate_limits` is never incremented.
+- The `external_providers` `id` must equal the provider's own manifest id, but only the provider knows that id, so the equality is enforced when the provider is loaded rather than by `validate()`.
 - The `testing` provider state and the `cooldown_end` / `test_call` / `test_success` / `test_failure` event types are declared but never produced — the test-call path has no callers.
 - Fanart.tv has no health reporting: `enrichArtwork` discards its errors, so a failing Fanart key never appears in `provider_state`.
 - Watchmode and Trakt are integrated and issue valid requests (Watchmode resolves a TMDB id with `/v1/search/` then fetches `/v1/title/{id}/details/`; Trakt resolves it through `/search/tmdb/{id}?type=movie`). Simkl's contract is implemented but the configured key is Trakt's, so the live service rejects it with `client_id_failed`; it is registered disabled in the provider registry. Their config blocks are correct and need no change.

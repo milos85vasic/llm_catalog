@@ -415,3 +415,68 @@ Regression test: `internal/scanner/skip_ledger_test.go`.
 No automatic deletion was added, and none is needed: there was no stale row. The earlier
 recommendation to reconcile against confirmed-empty directory listings was based on the wrong
 cause and is withdrawn.
+
+---
+
+## Cycle: external provider SDK — loading, scaffold, verify (2026-12-03, late)
+
+Feature 002 (`specs/002-external-provider-sdk/`). Before this cycle `pkg/plugin` could speak the
+protocol but nothing in a binary read a socket path, so a third party could write a conforming
+provider that no running catalogue could use.
+
+### Built
+- **`internal/config`**: optional `external_providers` list — `id`, `socket`, `priority`,
+  `enabled`. `validateExternalProviders` rejects a missing id, a missing socket and two entries
+  claiming one id (naming both), resolves the socket path like every other path, and applies
+  `DefaultExternalPriority` (70) when priority is 0. Shape only: it never dials or stats a
+  socket. An absent section is byte-for-byte the old behaviour.
+- **`internal/providerruntime/external.go`**: `RegisterExternal` dials each entry, fetches and
+  validates the manifest with `describe`, and registers it with `source = "external"` in the
+  same registry the built-ins use. Called from the tail of `RegisterDefaults`, so the duplicate
+  check that already covered built-ins covers externals too. `DefaultExternalTimeout` is 5 s and
+  bounds both the startup describe and every later call; cancellation is honoured between
+  providers so a shutdown mid-load stops the pass instead of dialling the rest.
+- **`unusableProvider`**: an entry that could not be loaded is registered anyway, with the
+  configured id, an empty capability set and the load failure as its health reason.
+- **`pkg/provider`**: `HealthUnavailable` (`"unavailable"`), plus `AllHealthStates()` and
+  `HealthState.Valid()` as the single definition of the vocabulary.
+- **`cmd/catalog plugin`**: `verify --socket <path>` runs ten named conformance rules against a
+  live provider and exits non-zero on any failure; `scaffold <dir> --language go|python` writes a
+  provider that runs, answers `describe`/`health`/one capability and passes `verify` unedited.
+  Neither command reads `config.yaml` or the database.
+- **`docs/providers/plugin-protocol.md`**: 762 lines, normative — envelope, framing, every
+  method and payload, every error code, the timeout expectation, versioning.
+- **`examples/providers/python/`**: a stdlib-only provider plus a conformance test that starts it
+  as a real subprocess on a real socket. `scripts/ci-local.sh` gained a `python-provider` stage
+  that fails rather than skips when `python3` is absent, because a skipped stage is evidence of
+  nothing.
+
+### Verified
+- `catalog plugin verify --socket …` against the running Python process: **10/10 checks pass**,
+  the same rules the Go reference host passes.
+- `GET /api/v1/providers` lists the configured provider as `source=external` with its manifest
+  capabilities; startup succeeds with a dead socket and the entry reports `state=unavailable`
+  with the failing socket named in the reason.
+- `catalog providers probe <id>` reached the external provider over the socket and returned its
+  candidates.
+- Tests: `internal/providerruntime/external_test.go` (live provider, invalid manifest, foreign
+  protocol version, dead socket, duplicate id against a built-in), `cmd/catalog/plugin_test.go`
+  (go and python scaffolds pass verify, non-empty directory refused, named violations, absent
+  socket).
+- Two defects found while verifying, both fixed at the cause: the vocabulary had no state for
+  "registered but broken", so an unusable provider read as `state=disabled` while
+  `enabled=true`; and the vocabulary was duplicated inline in three files. See decisions 43–45.
+
+### What is not proven, stated plainly
+- **A scan does not call an external provider yet.** The enricher's stages are still the
+  hard-coded ones in `internal/metadata`, which does not import `pkg/provider`, so
+  `Registry.ByCapability` never reaches enrichment. "It is actually called" was demonstrated
+  with `catalog providers probe`, which is a targeted one-call check — not with enrichment. Its
+  results are consequently not gated by `acceptMovie` either. Both stay open in `MASTER_TODO.md`.
+- **SC-006 (disabling stops enrichment calls) is proven at the gate and unit level**, and by the
+  API persisting the switch across a restart — not by observing a full scan. `rescan` skips a
+  file whose fingerprint matches `scan_state` and whose version is `complete`, so a live
+  before/after scan is not a clean experiment on an already-populated catalogue: most files
+  would never reach the provider either way, and the test would measure the skip gate rather
+  than the operator switch.
+- Simkl live completion is unchanged and still deferred on a real application key.

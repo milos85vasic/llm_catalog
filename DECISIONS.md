@@ -483,3 +483,70 @@ one test that is supposed to prove independence — it could go red for reasons 
 protocol.
 
 **Date**: 2026-12-03
+
+## 43. `HealthUnavailable` is a state of its own, not `HealthDisabled`
+
+**Decision**: added `provider.HealthUnavailable` (`"unavailable"`) for a provider that is
+registered but cannot be used. `HealthDisabled` keeps its single meaning: an operator switched
+the provider off.
+
+**Rationale**: this surfaced as a real defect during live verification, not as a design
+preference. An external provider with a dead socket was registered with `enabled: true` and
+reported `state: disabled`, because the health vocabulary had no term for "registered but
+broken" and the nearest one was borrowed. An operator reading `enabled: true, state: disabled`
+concludes that someone switched it off; the truth was that nothing had ever reached it and the
+fault was in the configuration, which is theirs to fix but not their switch to flip. The two
+facts also answer different questions — `enabled` is a decision, `state` is an observation —
+and merging them makes the entry unreadable at exactly the moment someone is trying to diagnose
+it.
+
+**Rejected**: reusing `auth_failed` (wrong cause: nothing rejected anything, nothing answered);
+reusing `unknown` (means "not observed yet", and this one has been observed — it failed); a
+`reason` string with no dedicated state (callers branch on the state, so a reason-only signal is
+invisible to anything that is not a human reading the list).
+
+**Date**: 2026-12-03
+
+## 44. One health vocabulary, defined once
+
+**Decision**: `provider.AllHealthStates()` and `provider.HealthState.Valid()` are the only
+definitions of the state vocabulary. The inline lists in `pkg/plugin/client.go`,
+`pkg/plugin/conformance.go` and `cmd/catalog/plugin.go` were replaced with calls to them.
+
+**Rationale**: the second real defect found while verifying was that the list was repeated in
+three places. Adding `unavailable` meant editing all three, and missing one produces a provider
+rejected by the catalogue for a state the catalogue itself invented — the worst kind of bug to
+debug, because each component is individually correct and the disagreement lives in the gap
+between them. `AllHealthStates()` also gives tests and documentation something to range over, so
+"every state" is a fact rather than a list someone maintains by hand.
+
+**Rejected**: a `switch` with a `default: return true` (accepts typos silently, which is the
+failure mode being fixed); validating at only one boundary (the three boundaries exist because
+they read different data — a client, a suite rule and a CLI report — and collapsing them would
+mean changing what each one is allowed to see).
+
+**Date**: 2026-12-03
+
+## 45. What an unusable provider entry says about itself
+
+**Decision**: the stand-in registered for a provider that could not be loaded reports the
+configured `id`, no display name of its own (`Name` falls back to the `id`), an empty `Kind`, an
+**empty capability set**, and the load failure as its health reason on every call. It is
+registered with `source: "external"` like a working external provider.
+
+**Rationale**: decision 39 settled that the entry must exist; this settles what it may claim. An
+empty capability set is the honest answer and the safe one: the manifest never arrived, so
+nothing is known about what the provider can do, and a guessed capability would let capability
+selection route real work to a provider that is not there — the expensive direction to be wrong
+in. `Kind` and the display name come from the same missing manifest, so inventing either puts a
+wrong label on the entry someone is using to diagnose. Falling back to the operator's own `id`
+is truthful without inventing. The reason is re-reported on every `Health()` call rather than
+cached, so it names the same failure the log line named, and callers display it verbatim instead
+of composing their own explanation.
+
+**Rejected**: omitting the provider (decision 39's rejected option, restated here because this is
+where it would be cheap to do by accident); guessing capabilities from the configured id or from
+the provider's name; a generic "provider unavailable" reason with the cause only in the log
+(forces an operator to correlate two places to learn one fact).
+
+**Date**: 2026-12-03

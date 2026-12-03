@@ -18,7 +18,7 @@
 #               is reported as SKIP, never as PASS.
 #   --only NAME Run only the named stage(s) instead of all of them. Accepts a
 #               comma-separated list or repeated --only. Valid names: fmt, build,
-#               vet, test, python-provider, shellcheck, phase1. Used by the
+#               vet, test, api-contract, python-provider, shellcheck, phase1. Used by the
 #               Makefile so every entry point shares this file's cache/temp
 #               redirection.
 #   --verbose   Echo each command before running it and print the Go environment
@@ -69,7 +69,7 @@ VERBOSE=0
 ONLY_STAGES=()
 
 # Every stage this script knows about, in the order they run by default.
-readonly ALL_STAGES="fmt build vet test python-provider shellcheck phase1"
+readonly ALL_STAGES="fmt build vet test api-contract python-provider shellcheck phase1"
 
 usage() {
 	# Print the header comment block up to the first horizontal rule, stripping
@@ -335,6 +335,20 @@ stage_python_provider() {
 	stage_end "$rc"
 }
 
+# The API contract is executable, not documentation: this stage fails when a route exists in
+# the router but not in api/openapi.yaml, or the reverse, and when response shapes drift. A
+# contract nobody checks decays faster than prose because it looks authoritative while wrong.
+stage_api_contract() {
+	local rc=$ST_PASS
+	stage_begin "api contract drift"
+
+	trace_cmd "go test ./internal/apicontract/"
+	go test ./internal/apicontract/ -count=1 || rc=$?
+
+	stage_end "$rc"
+	return 0
+}
+
 stage_shellcheck() {
 	local rc=$ST_PASS
 	local -a targets=()
@@ -400,6 +414,7 @@ run_stage_by_name() {
 		build) stage_build ;;
 		vet) stage_vet ;;
 		test) stage_test ;;
+		api-contract) stage_api_contract ;;
 		python-provider) stage_python_provider ;;
 		shellcheck) stage_shellcheck ;;
 		phase1) stage_phase1 ;;

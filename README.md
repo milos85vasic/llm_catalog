@@ -35,8 +35,9 @@ llm_catalog/
 │   ├── api-integration.md
 │   ├── operations.md
 │   ├── providers/
-│   │   ├── architecture.md   # Provider contracts, registry, plugin protocol, SDK
-│   │   └── simkl.md          # Simkl deferral and the local fixture procedure
+│   │   ├── architecture.md      # Provider contracts, registry, plugin protocol, SDK
+│   │   ├── plugin-protocol.md   # Normative external provider protocol (v1)
+│   │   └── simkl.md             # Simkl deferral and the local fixture procedure
 │   └── superpowers/
 │       ├── plans/
 │       │   └── 2026-12-03-comprehensive-movie-catalog-fix.md
@@ -44,6 +45,7 @@ llm_catalog/
 │           ├── 2026-01-XX-movie-catalog-design.md
 │           ├── 2026-12-03-comprehensive-movie-catalog-fix-design.md
 │           └── 2026-12-03-provider-cooldown-retry-system-design.md
+├── examples/providers/python/  # Non-Go reference provider (stdlib only) + its conformance test
 ├── pkg/
 │   ├── provider/         # Provider contracts + Registry (no vendors, no I/O)
 │   ├── plugin/           # Out-of-process provider protocol v1: client, reference server, conformance suite
@@ -219,7 +221,7 @@ replaces it and is the only supported way to validate a change.
 Run the full gate before you push or hand off:
 
 ```bash
-make ci                 # gofmt, build, vet, test, shellcheck
+make ci                 # gofmt, build, vet, test, python-provider, shellcheck
 make ci-race            # same gate, tests under the race detector
 ./scripts/ci-local.sh   # equivalent to `make ci`
 ```
@@ -237,8 +239,9 @@ make fmt-fix  # rewrite tracked .go files with gofmt
 The runner prints one section per stage and ends with a summary showing each
 stage's result and elapsed time, exiting non-zero if any stage failed. Flags:
 `--race` (test under the race detector), `--verbose` (echo each command and print
-the Go version), `--only NAME` (run named stage(s): `fmt,build,vet,test,shellcheck,phase1`,
-which is what every `make` target uses), `--help`.
+the Go version), `--only NAME` (run named stage(s) instead of all of them: `fmt`,
+`build`, `vet`, `test`, `python-provider`, `shellcheck`, `phase1`, which is what every
+`make` target uses), `--help`.
 
 `--phase1` is **off by default**: `./test_phase1.sh` drives a real scan against a
 live SMB share with real credentials and deletes/restores the catalogue database.
@@ -246,7 +249,9 @@ When it does not run, the summary reports it as **SKIP** with the reason — nev
 PASS. Run it deliberately with `make ci-phase1` when you have a reachable share.
 
 If `shellcheck` is not installed, that stage reports **SKIP** and the rest of the
-gate still runs.
+gate still runs. The `python-provider` stage is the opposite: a host without
+`python3` **fails** it, because that stage is the only evidence that the provider
+protocol is language independent.
 
 The runner never reads or prints `config.yaml` or `llm.yaml`; both are git-ignored
 and hold real credentials.
@@ -270,6 +275,8 @@ no entry point can run Go with the default root-filesystem cache. See
 | `reset-db` | `./catalog-scan reset-db` | Deletes all rows from all ten tables in one transaction (child tables first). Files under `assets/` are left on disk |
 | `status` | `./catalog-scan status` | Prints movie count, version count, configured endpoint count and one line per endpoint. No DB writes |
 | `paths` | `./catalog-scan paths` | Prints the **resolved** storage locations as shell-friendly `KEY=value` lines: `CATALOG_DB_PATH`, `CATALOG_ASSETS_ROOT`, `CATALOG_TEMP_DIR`, `CATALOG_LOGS_DIR`, `CATALOG_STATE_FILE`, `CATALOG_STORAGE_BASE`. Non-fatal storage warnings go to stderr |
+| `providers` | none — run `catalog providers …` | `list`, `enable`, `disable`, `priority` or `probe` one provider. The wrapper rejects commands it does not know, so call the binary directly |
+| `plugin` | none — run `catalog plugin …` | `verify --socket <path>` runs the conformance suite against a live provider; `scaffold <dir> --language go\|python` writes a runnable skeleton. Reads neither `config.yaml` nor the database |
 | `version` | `./catalog-scan version` | Prints `llm-catalog v0.1.0 (Phase 1)` |
 | — | `./catalog-scan help` | Wrapper-only usage text |
 | — | `./catalog-scan --rebuild [cmd]` | Rebuilds `./catalog` first, then runs `cmd`. Needed after any Go change: the wrapper only builds when the binary is missing |
@@ -343,7 +350,32 @@ if sdk.IsNotFound(err) {
 }
 ```
 
-Status, stated precisely: the contracts, the registry, the seven built-in adapters, the plugin protocol and the SDK are implemented and covered by tests (`pkg/provider`, `internal/providers`, `internal/providerruntime`, `pkg/plugin`, `pkg/sdk`, `internal/api/v1`, `internal/db`). Both binaries wire it: `cmd/api-gin` registers the seven built-ins before serving the provider endpoints, and `cmd/catalog` installs `enricher.SetProviderEnabled(providerruntime.EnabledFunc(registry))` so `PATCH /api/v1/providers/{id}` or `./catalog-scan providers disable <id>` changes what the next enriched movie does, with no restart. A provider the build cannot reach is registered **disabled with a reason** rather than omitted, so `GET /api/v1/providers` tells the truth about what is missing. What is not done: no process loads an out-of-tree provider from configuration, so `pkg/plugin` is a library without a caller. Tracked in [MASTER_TODO.md](MASTER_TODO.md).
+Status, stated precisely: the contracts, the registry, the seven built-in adapters, the plugin protocol and the SDK are implemented and covered by tests (`pkg/provider`, `internal/providers`, `internal/providerruntime`, `pkg/plugin`, `pkg/sdk`, `internal/api/v1`, `internal/db`). Both binaries wire it: `cmd/api-gin` registers the seven built-ins before serving the provider endpoints, and `cmd/catalog` installs `enricher.SetProviderEnabled(providerruntime.EnabledFunc(registry))` so `PATCH /api/v1/providers/{id}` or `catalog providers disable <id>` changes what the next enriched movie does, with no restart. A provider the build cannot reach is registered **disabled with a reason** rather than omitted, so `GET /api/v1/providers` tells the truth about what is missing.
+
+### External providers at runtime
+
+A provider written in any language is loaded at startup from an optional `external_providers` list, so it joins that same registry instead of a parallel code path:
+
+```yaml
+external_providers:            # optional; absent means no external providers
+  - id: python-reference       # must equal the id the provider declares in its manifest
+    socket: /run/user/1000/llm-catalog-python.sock
+    priority: 70               # unset means 70: after the built-ins (10..60), before `llm` (100)
+    enabled: true              # absent means enabled; a PATCH through the API overrides it
+```
+
+Each socket is dialled at startup, its `describe` manifest fetched and validated, and the provider registered with `source: "external"`. A provider that cannot be loaded does not block startup and does not affect the built-ins: it is registered anyway and reports `health.state: unavailable` with a reason naming the socket and the failure. A duplicate id — including one that collides with a built-in — fails startup and names both sides.
+
+Two commands serve plugin authors. Neither reads `config.yaml` or the database:
+
+```bash
+catalog plugin scaffold ./my-provider --language go   # or --language python
+catalog plugin verify --socket /run/user/1000/llm-catalog-python.sock
+```
+
+`verify` runs ten named conformance checks over the socket and exits non-zero on any failure. Its fixture flags default to the scaffolded sample catalogue, so a provider serving different records passes `--query`, `--known-tmdb`, `--missing-tmdb` and `--missing-query`; [`examples/providers/python`](examples/providers/python/README.md) is a worked example. The protocol itself is specified normatively in [`docs/providers/plugin-protocol.md`](docs/providers/plugin-protocol.md).
+
+What is not yet true: the scan's enrichment path still runs the hard-coded stages in `internal/metadata` and never consults `Registry.ByCapability`, so a registered external provider is loaded, listed, ordered and probeable (`catalog providers probe <id>`) but is not called during a scan, and its results are not gated by `acceptMovie`. Tracked in [MASTER_TODO.md](MASTER_TODO.md).
 
 ## Multi-Provider Metadata Chain
 
@@ -412,6 +444,8 @@ All covers downloaded at TMDB `original` size (typically 2000x3000+ pixels) suit
 | [docs/api-integration.md](docs/api-integration.md) | All API providers, endpoints, rate limits |
 | [docs/operations.md](docs/operations.md) | Operational procedures, scanning, recovery, local CI |
 | [docs/providers/architecture.md](docs/providers/architecture.md) | Provider contracts, registry selection rules, plugin protocol, SDK |
+| [docs/providers/plugin-protocol.md](docs/providers/plugin-protocol.md) | Normative external provider protocol v1: transport, framing, every method, every error |
+| [examples/providers/python/README.md](examples/providers/python/README.md) | The non-Go reference provider: run it, verify it, register it |
 | [docs/providers/simkl.md](docs/providers/simkl.md) | why Simkl is deferred, and how to run it locally against the fixture |
 | [docs/superpowers/specs/2026-01-XX-movie-catalog-design.md](docs/superpowers/specs/2026-01-XX-movie-catalog-design.md) | Original design spec |
 | [docs/superpowers/specs/2026-12-03-comprehensive-movie-catalog-fix-design.md](docs/superpowers/specs/2026-12-03-comprehensive-movie-catalog-fix-design.md) | Comprehensive fix design |
@@ -452,7 +486,11 @@ Two gates, in this order (both in `internal/metadata/enricher.go`).
 
 These are behaviours the code does not implement today, listed so the docs do not overpromise:
 
-- **External providers are not loaded from configuration.** `pkg/plugin` implements protocol v1, a client, a reference server and a conformance suite, and its tests drive a real plugin subprocess over a real socket, but nothing in a binary reads a plugin socket path, so an out-of-tree provider cannot be installed today.
+- **A registered external provider is not yet called during a scan.** It is loaded from
+  `external_providers`, listed with `source: "external"` and probeable with
+  `catalog providers probe <id>`, but `internal/metadata`'s enrichment stages do not consume
+  `pkg/provider` providers, so an external provider's results are neither merged nor gated by
+  `acceptMovie`.
 - **`pkg/sdk` is not yet exercised against a live service in CI.** It has 42 wire-level cases in `sdk_test.go` against `httptest` servers emitting the handlers' JSON, plus 3 import-scope cases in `doc_test.go`, and `cmd/smoketest`, which runs every SDK call against a running instance and reports PASS/FAIL per call. That runner exists but is not part of `make ci` (it needs a live server and a populated catalogue).
 - **Simkl needs a real application key** (operator action); its live API answers `{"error":"client_id_failed"}` for the configured id. Fanart.tv never records provider health at all, so a failing Fanart call is invisible in `provider_state`.
 - `provider_events` only ever receives `state_transition`, `cooldown_start` and `admin_notified`. `cooldown_end`, `test_call`, `test_success` and `test_failure` are declared but never written: the test-call helpers (`CanAttemptTestCall`, `UpdateProviderStateAfterTestCall`) have no callers, so the `testing` state is also never entered.

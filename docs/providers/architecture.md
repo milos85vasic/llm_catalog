@@ -112,12 +112,137 @@ Safety properties, each enforced in code and covered by the conformance suite:
   immediately, and a manifest that fails validation (empty id, foreign protocol version)
   is refused before the provider is adopted.
 
-Not yet true: "plugin results pass through the same acceptance rules as built-ins". Those
-rules live in `internal/metadata` and nothing there consumes a `pkg/provider` provider yet,
-so an external provider cannot be installed at all, let alone have its results gated.
+`plugin.Suite` is reusable: it runs against the reference server, against a real Go subprocess,
+and against the Python provider in `examples/providers/python/`, all over real sockets, so
+"my plugin works" is a checkable claim.
 
-`plugin.ConformanceSuite` is reusable: it runs against the reference server and against a
-real subprocess over a real socket, so "my plugin works" is a checkable claim.
+### Runtime loading
+
+`internal/providerruntime.RegisterExternal` is what turns a configured socket into a
+provider the registry can select. It is called from the tail of
+`RegisterDefaults`, so external providers are registered **after** the built-ins — which
+means the duplicate-id check already covering built-ins also covers them, and its error
+names the built-in as the registered party and the external provider as the incoming one.
+
+The optional configuration section:
+
+```yaml
+external_providers:
+  - id: python-reference        # registry key, API id, and the key for persisted overrides
+    socket: /run/user/1000/llm-catalog-python.sock
+    priority: 70                # 0 means unset → DefaultExternalPriority (70)
+    enabled: true               # absent means enabled
+```
+
+`internal/config` validates the shape only — an entry with no `id`, an entry with no
+`socket`, or two entries claiming one `id` is refused at load, naming the entries. It never
+dials or stats a socket, because a provider being down is a runtime condition this service
+reports, not a reason to refuse to start. The `priority: 0` → 70 rule is applied twice, in
+validation and again in `effectivePriority` at load, so a `Config` built in code cannot
+register a provider at priority 0 and silently pre-empt every built-in.
+
+For each entry, loading:
+
+1. dials the socket and fetches the manifest with `describe`, bounded by
+   `DefaultExternalTimeout` (5 s) — a peer that accepts and never answers fails here
+   instead of hanging startup;
+2. validates the manifest: non-empty `id`, a protocol version this build speaks, a known
+   capability vocabulary, and — beyond what `plugin.NewClient` already checks — that every
+   declared capability has a v1 method behind it (`provider.Implements`). A capability
+   declared but not carried by the protocol would otherwise pass validation and then fail
+   on every call;
+3. refuses a manifest whose `id` differs from the configured `id`, because the configured
+   id is what the provider list and the persisted enable/priority overrides are keyed by,
+   and one provider must not be known by two names;
+4. registers it with `source = "external"`, the configured (or defaulted) priority, and the
+   configured enabled flag as the **starting** state — the subsequent `Registry.Load`
+   applies the operator's persisted overrides on top, which is how a provider disabled
+   through the API stays disabled across a restart.
+
+Registering a wrong manifest is a load failure, not a startup failure. Only a duplicate id
+is returned as an error, because two providers claiming one identity is the one condition
+no ordering can resolve honestly. Cancellation is honoured between providers, so a shutdown
+arriving mid-load stops the pass rather than dialling the remaining sockets.
+
+### A provider that cannot be loaded becomes an unusable entry
+
+An unreachable socket, a manifest that never arrives, or an invalid manifest does not fail
+the call and does not remove the provider from the list. A `unusableProvider` stand-in is
+registered instead, carrying the configured `id`, `source: "external"`, the load failure as
+its health reason, and an **empty capability set**.
+
+Each of those choices is deliberate:
+
+- Skipping the entry would make a mistyped socket path invisible: the operator would see a
+  provider list without the provider they just configured and would have nothing to act on.
+- The empty capability set is the honest answer, not a shortcut — the manifest never
+  arrived, so nothing is known about what the provider can do. It also means no capability
+  selection can route real work to a provider that is not there.
+- `Identity().Name` falls back to the configured id and `Kind` is left empty, because both
+  came from the manifest. Echoing the operator's own key is truthful; inventing a display
+  name or guessing the kind would put a wrong label on an entry someone is trying to
+  diagnose.
+- `Health()` reports the same reason that was logged, every time it is asked, worded for a
+  human. Callers display it verbatim and never invent one.
+
+The result is that startup succeeds, the built-ins are unaffected, and
+`GET /api/v1/providers` lists the broken entry with the socket and the failure in its
+health reason.
+
+### Health vocabulary
+
+`pkg/provider` owns the states, and there is exactly one definition of them:
+
+| State | Meaning |
+|---|---|
+| `unknown` | not observed yet |
+| `healthy` | answering |
+| `degraded` | answering but failing often |
+| `cooling_down` | deliberately not being called right now |
+| `auth_failed` | credentials rejected |
+| `disabled` | an operator switched it off |
+| `unavailable` | registered but cannot be used: never answered, or answered with something invalid |
+
+`unavailable` is deliberately **not** `disabled`. Collapsing the two produces
+`enabled: true, state: disabled` for an external provider whose socket was never reachable
+— an entry that reads as though someone switched it off when in fact nothing has ever
+reached it, and when the fault is ours to fix rather than the operator's to toggle.
+
+`provider.AllHealthStates()` and `provider.HealthState.Valid()` are the only entries into
+that vocabulary. They exist because the list used to be repeated inline in three places —
+`pkg/plugin/client.go`, `pkg/plugin/conformance.go` and `cmd/catalog/plugin.go` — and three
+copies of a moving list drift, with the drift symptom being a provider rejected for a state
+the service itself invented.
+
+### Authoring
+
+Two commands, neither of which reads `config.yaml` or the database:
+
+```bash
+catalog plugin scaffold ./my-provider --language go   # or --language python
+catalog plugin verify --socket /run/user/1000/llm-catalog-python.sock
+```
+
+`scaffold` writes a provider that answers `describe`, `health` and one capability and
+passes `verify` with no edits — a skeleton full of `TODO`s would teach the wrong shape and
+violate this project's no-placeholder rule. `verify` speaks the protocol directly, because
+it is about the provider's side of the wire: a raw exchange is the only way to observe an
+id echo, an accepted oversized line, or the exact error code an unknown method produced. It
+runs ten named rules, prints one PASS/FAIL line per rule, and exits non-zero if any fails.
+
+Its fixture flags (a title it can find, a ref it can resolve, a ref it must not resolve, a
+query that returns nothing) default to the scaffolded sample catalogue. A provider serving
+different records has to supply them; only its author knows a title it can find. The Python
+example does exactly that.
+
+### What is not yet true
+
+An external provider is loaded, listed with `source: "external"`, ordered by priority, and
+reachable through `catalog providers probe <id>`. It is **not** called during a scan: the
+enricher's stages are still hard-coded in `internal/metadata`, which does not import
+`pkg/provider`, so no `Registry.ByCapability` result reaches enrichment. Consequently
+plugin results are also not gated by `acceptMovie`. Both are tracked as open items in
+`MASTER_TODO.md`.
 
 ## SDK
 
@@ -143,9 +268,12 @@ provider may be called:
   movie with no restart.
 - Enablement crosses over; **order does not**. The enricher's stage order and the
   additive merge order remain written into the code rather than read from
-  `Registry.ByCapability`.
-- No process reads a plugin socket path from configuration, so an out-of-tree provider
-  cannot be installed yet. `pkg/plugin` is a tested library without a caller.
+  `Registry.ByCapability`. This is also why a registered external provider is not called by
+  a scan yet.
+- Both binaries load `external_providers` through `RegisterDefaults`, so a configured
+  out-of-tree provider is registered, listed with `source: "external"` and probeable with
+  `catalog providers probe <id>`. Wiring it into the scan's enrichment stages is the
+  remaining work.
 
 ## Adding a provider
 
@@ -153,9 +281,11 @@ provider may be called:
 and pick a priority there (the constants are the source of truth; operators override them
 per provider through `provider_settings`).
 
-**Out-of-tree:** implement the protocol in any language, run the conformance suite against
-your process. Installing it still needs the configuration loader that does not exist yet;
-until then it is a library-level capability, not an operator-facing one.
+**Out-of-tree:** implement the protocol in any language (start from
+`catalog plugin scaffold`), hold it to `catalog plugin verify --socket <path>`, then list it
+under `external_providers` in `config.yaml`. Both binaries load that list at startup. Until
+the registry is consulted by the enrichment stages, an external provider is listed, ordered
+and probeable but not yet called by a scan.
 
 Adding a provider in either form does not change a caller: the enricher asks about an id,
 not a vendor. That is the test of whether this architecture works.

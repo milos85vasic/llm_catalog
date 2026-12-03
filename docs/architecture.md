@@ -17,7 +17,7 @@ The Movie Catalog Utility is a single Go binary (`catalog`) driven by a bash wra
 | `internal/analyzer` | ffprobe video analysis over a loopback HTTP range server; quality scoring, HDR detection |
 | `internal/metadata` | TMDB/OMDB/Fanart.tv/Watchmode/Trakt/Simkl clients, enrichment chain |
 | `internal/providers` | Provider adapters over those clients (search/details/availability/artwork/chat) plus `DefaultRegistry` |
-| `internal/providerruntime` | Wiring layer: `RegisterDefaults`, `EnabledFunc`, `DatabaseChatExecutor` — builds a populated registry for a process (no callers yet) |
+| `internal/providerruntime` | Wiring layer: `RegisterDefaults`, `RegisterExternal`, `EnabledFunc`, `DatabaseChatExecutor` — builds a populated registry for a process, built-ins then configured externals |
 | `pkg/provider` | Provider contracts, capability interfaces and `Registry` (no vendors, no I/O) |
 | `pkg/plugin` | Out-of-process provider protocol v1, client adapter, reference server, reusable conformance suite |
 | `pkg/sdk` | Typed Go client for the whole HTTP API (standard library plus `pkg/provider`) |
@@ -44,7 +44,7 @@ Enrichment sources are also modelled as registered objects, separate from the en
 
 **HTTP surface.** `GET /api/v1/providers`, `GET /api/v1/providers/{id}`, `PATCH /api/v1/providers/{id}` (`enabled` and/or `priority`). The `health.reason` field is never empty for an unusable provider. These are additive: `/health` and `/api/v1/provider-states` keep their shapes.
 
-**External providers (`pkg/plugin`).** Protocol v1 is newline-delimited JSON over a Unix socket: `{"protocol":"llm-catalog.provider.v1","id":N,"method":…,"params":{…}}` answered by `{"id":N,"result":…}` or `{"id":N,"error":{…}}`. Methods: `describe`, `health`, `search`, `details`, `availability`, `artwork`. Each line is capped at `MaxLineBytes` (1 MiB); a mismatched response id, an oversized line or a foreign protocol version is a protocol violation with its own error type, never a silent success. `plugin.Client` adapts it to the same `provider.Provider` interfaces; `plugin.Serve` is the reference server; `plugin.ConformanceSuite` is reusable and runs against a real subprocess over a real socket (`pkg/plugin/testdata/plugin`).
+**External providers (`pkg/plugin`).** Protocol v1 is newline-delimited JSON over a Unix socket: `{"protocol":"llm-catalog.provider.v1","id":N,"method":…,"params":{…}}` answered by `{"id":N,"result":…}` or `{"id":N,"error":{…}}`. Methods: `describe`, `health`, `search`, `details`, `availability`, `artwork`. Each line is capped at `MaxLineBytes` (1 MiB); a mismatched response id, an oversized line or a foreign protocol version is a protocol violation with its own error type, never a silent success. `plugin.Client` adapts it to the same `provider.Provider` interfaces; `plugin.Serve` is the reference server; `plugin.Suite` is reusable and runs against a real subprocess over a real socket (`pkg/plugin/testdata/plugin`).
 
 **SDK (`pkg/sdk`).** `sdk.New(baseURL)` returns a client with the services `Movies`, `Versions`, `Providers` and `Assets`; non-2xx responses become `*sdk.APIError` and `sdk.IsNotFound` tests for a 404 without string matching. Its implementation imports only the standard library (`pkg/provider` is allowed but unused).
 
@@ -372,7 +372,7 @@ Behaviours this document deliberately does not claim:
 - Fanart.tv failures are swallowed by `enrichArtwork` and never recorded in `provider_state`, so that provider's health is not observable.
 - Trakt and Watchmode issue valid requests at the last live scan (Trakt resolves a TMDB id through `/search/tmdb/{id}?type=movie`, Watchmode does `/v1/search/` then `/v1/title/{id}/details/`) and contributed fields. Simkl's contract is implemented but the configured key is Trakt's, so the live service rejects it; it stays registered disabled. Fanart.tv contributes no live artwork.
 - Enrichment still calls the concrete clients, but now consults the registry first: `Enricher.SetProviderEnabled(providerruntime.EnabledFunc(registry))` is installed by `cmd/catalog`, so a disabled provider is skipped before its HTTP call. Selection *order* is not taken from the registry yet — the enricher's stage order is hard-coded — only enablement is.
-- External providers cannot be installed by configuration: `pkg/plugin` implements the protocol, client and conformance suite (its tests drive a real plugin subprocess over a socket), but no config key names a plugin socket and no process loads one.
+- External providers are installed by configuration and load at startup: `external_providers` in `config.yaml` names each socket, and `internal/providerruntime.RegisterExternal` dials it, validates the manifest and registers it with `source: "external"`. A provider that cannot be loaded is listed as `unavailable` with a reason rather than omitted, and a duplicate id fails startup. What is *not* true yet: a scan does not call it — the enricher's stages are hard-coded in `internal/metadata`, which never queries `Registry.ByCapability` — so a registered external provider is listed, ordered and probeable but not exercised by enrichment.
 - `pkg/sdk` is tested against `httptest` servers that emit the handlers' JSON; the live-service check is `cmd/smoketest`, which is not part of `make ci`.
 
 ## Phases

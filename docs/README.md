@@ -7,11 +7,20 @@ This directory contains all documentation, design specs, and operational materia
 | `configuration.md` | Full configuration reference for `config.yaml` and `llm.yaml`, including `.example` usage |
 | `architecture.md` | System design, concurrency model, ffprobe analysis pipeline, DB schema, provider state |
 | `api-integration.md` | Every metadata/artwork/streaming provider contract, the enrichment acceptance/validation gates, provider states, and the REST API surface |
-| `providers/architecture.md` | Provider contracts and capability interfaces, registry selection rules, the out-of-process plugin protocol, and the Go SDK |
+| `providers/architecture.md` | Provider contracts and capability interfaces, registry selection rules, runtime loading of external providers, the out-of-process plugin protocol, and the Go SDK |
+| `providers/plugin-protocol.md` | Normative specification of the external provider protocol (`llm-catalog.provider.v1`): transport, framing, every method and payload, every error code, the timeout expectation, versioning |
 | `providers/simkl.md` | Why Simkl is registered disabled and deferred, what the operator must do for live use, and how to boot it locally against the fixture |
 | `operations.md` | Scanning, rescanning, DB reset, provider health and states, recovery, backup, local CI, error handling |
 | `superpowers/specs/` | Approved design documents (brainstorming gate) |
 | `superpowers/plans/` | Implementation plans derived from those specs |
+
+Code-side material that documents behaviour and is worth reading directly:
+
+| Location | Purpose |
+|----------|---------|
+| `../examples/providers/python/README.md` | The non-Go reference provider: how to run it, verify it, and register it via `external_providers` |
+| `../specs/002-external-provider-sdk/` | Feature 002 spec, plan, tasks and progress: runtime loading, the `catalog plugin` commands, Python reference provider |
+| `../specs/003-machine-readable-api-contract/` | Feature 003 spec and progress: an OpenAPI contract with drift detection (in flight) |
 
 All configuration files that contain secrets (`config.yaml`, `llm.yaml`) are **git-ignored**. Committed `.example` templates show the expected shape without credentials.
 

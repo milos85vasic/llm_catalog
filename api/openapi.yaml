@@ -1,0 +1,1436 @@
+openapi: 3.1.0
+
+# The machine-readable HTTP contract for the catalogue service.
+#
+# WHY this file exists: the contract previously lived only in Go structs (internal/api/v1)
+# and in prose (docs/api-integration.md). Neither can be executed, so a renamed JSON field or
+# a dropped route compiled cleanly and broke clients silently. This file is the description
+# non-Go clients generate from, and internal/apicontract proves it still matches the router
+# and the routes the Go SDK calls.
+#
+# Every property here is transcribed from the Go structs, not designed: no field is aspirational.
+# Where the implementation emits something a clean schema cannot express (an empty list as
+# `null`, or a string that is sometimes empty), the schema says what is actually sent and the
+# description explains the difference.
+
+info:
+  title: llm-catalog API
+  version: 1.0.0
+  summary: Movie catalogue with versions, streams, providers and artwork.
+  description: |
+    A catalogue of movies, the physical versions (files) of each, the audio/video streams
+    inside each version, enrichment provider state, and the cover/artwork images.
+
+    Conventions that hold for every JSON endpoint:
+
+    - Errors are always `{"error": "<message>"}` — see the `Error` schema. The message is a
+      short human sentence, never a stack trace or a SQL fragment. Branch on the status code,
+      not on the message text.
+    - Identifiers are opaque integers (`int64`) for movies and versions, and opaque short
+      strings for providers (`tmdb`, `omdb`, ...). No endpoint accepts an id of another type.
+    - `500` is a generic fault: the cause is logged server-side only.
+    - There is no authentication or authorisation. The service is expected to be reachable
+      only from a trusted network.
+
+    Two endpoint families deliberately differ in shape and must not be assumed uniform:
+    collection endpoints return an envelope object (`{"movies": [...], "count": n}`), while
+    `/api/v1/providers/{id}`, `/api/v1/versions/{id}` and `/api/v1/stats` return a bare object,
+    and `/api/v1/provider-states` returns a bare array.
+
+    Image endpoints (`/api/v1/covers/...`, `/api/v1/artwork/...`) respond with the image bytes
+    directly, with the `Content-Type` derived by the server from the stored file's extension.
+    They do not respond with JSON on success — only their errors do.
+  license:
+    name: Unlicensed (private project)
+
+servers:
+  - url: http://127.0.0.1:8080
+    description: |
+      Default local listener. The real address is `$CATALOG_API_ADDR` (default `:8080`) and the
+      server speaks cleartext HTTP/2 (h2c) as well as HTTP/1.1.
+
+tags:
+  - name: service
+    description: Liveness.
+  - name: movies
+    description: Movie list, detail, versions and re-processing.
+  - name: versions
+    description: One physical copy of a movie, and its streams.
+  - name: search
+    description: Title/plot search.
+  - name: stats
+    description: Catalogue-wide counters.
+  - name: providers
+    description: Enrichment provider inspection and operator overrides.
+  - name: assets
+    description: Cover and artwork images.
+
+paths:
+  /health:
+    get:
+      tags: [service]
+      operationId: getHealth
+      summary: Liveness probe.
+      description: |
+        Returns a constant body. It reports that the process is answering, not that the
+        database, providers or assets are healthy.
+      responses:
+        "200":
+          description: The process is answering.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /api/v1/movies:
+    get:
+      tags: [movies]
+      operationId: listMovies
+      summary: List movies, ordered by canonical title.
+      parameters:
+        - $ref: "#/components/parameters/Limit50"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: One page of movies.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MovieListPage"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/movies/{id}:
+    get:
+      tags: [movies]
+      operationId: getMovie
+      summary: One movie with all of its versions.
+      parameters:
+        - $ref: "#/components/parameters/MovieID"
+      responses:
+        "200":
+          description: The movie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MovieDetail"
+        "400":
+          description: The id is not an integer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: invalid movie id
+        "404":
+          description: No movie has this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: movie not found
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/movies/{id}/versions:
+    get:
+      tags: [movies]
+      operationId: listMovieVersions
+      summary: Every version (file) of one movie.
+      description: |
+        An unknown movie id is not an error here: the query simply matches no rows and the
+        response is an empty collection. Only a non-integer id is rejected.
+      parameters:
+        - $ref: "#/components/parameters/MovieID"
+      responses:
+        "200":
+          description: The movie's versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionList"
+        "400":
+          description: The id is not an integer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: invalid movie id
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/movies/{id}/reprocess:
+    post:
+      tags: [movies]
+      operationId: reprocessMovie
+      summary: Queue one movie (and its versions) for re-processing.
+      description: |
+        A mutation. It resets the movie's `enrichment_status` and every version's
+        `processing_status` to `pending` so the next `catalog-scan scan` run picks them up.
+        It does not perform the enrichment itself, and the response says so in `message`.
+
+        Only this service's own workers act on the reset; no external queue is involved.
+
+        No request body is read: anything sent with the request is ignored.
+      parameters:
+        - $ref: "#/components/parameters/MovieID"
+      responses:
+        "200":
+          description: The reset was applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReprocessResult"
+              example:
+                movie_id: 12
+                status: reprocessing_queued
+                versions_reset: 2
+                message: Movie queued for re-processing. Run catalog-scan scan to process.
+        "400":
+          description: The id is not an integer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: invalid movie id
+        "404":
+          description: No movie has this id. An unknown id is never answered with 200.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: movie not found
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/versions/{id}:
+    get:
+      tags: [versions]
+      operationId: getVersion
+      summary: One physical version of a movie.
+      parameters:
+        - $ref: "#/components/parameters/VersionID"
+      responses:
+        "200":
+          description: The version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Version"
+        "400":
+          description: The id is not an integer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: invalid version id
+        "404":
+          description: No version has this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: version not found
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/versions/{id}/streams:
+    get:
+      tags: [versions]
+      operationId: listVersionStreams
+      summary: Audio and video streams inside one version.
+      description: |
+        An unknown version id is not an error: the response is an empty collection.
+      parameters:
+        - $ref: "#/components/parameters/VersionID"
+      responses:
+        "200":
+          description: The version's streams, ordered by type then index.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamList"
+        "400":
+          description: The id is not an integer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: invalid version id
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/search:
+    get:
+      tags: [search]
+      operationId: searchMovies
+      summary: Case-insensitive substring search over title and plot.
+      description: |
+        Both `canonical_title` and `plot` are matched with `LIKE '%q%'`, so `q` is a substring,
+        not a ranking query — results are ordered by title, not by relevance.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: |
+            Substring to match. An absent or empty value is rejected with 400 rather than
+            treated as "match everything".
+          schema:
+            type: string
+            minLength: 1
+        - name: limit
+          in: query
+          required: false
+          description: |
+            Maximum number of results. Values <= 0 (including an absent value) fall back to 20;
+            a value that is not an integer also falls back to 20 rather than failing.
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Matching movies.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MovieSearchResult"
+        "400":
+          description: The q parameter was absent or empty.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: missing query parameter q
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/stats:
+    get:
+      tags: [stats]
+      operationId: getStats
+      summary: Catalogue-wide counters.
+      description: |
+        Counters are computed with independent `COUNT(*)` queries whose errors are deliberately
+        ignored, so a partially readable database answers with a partially accurate body rather
+        than an error. Only `200` is possible from this route.
+      responses:
+        "200":
+          description: The counters.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogStats"
+
+  /api/v1/provider-states:
+    get:
+      tags: [providers]
+      operationId: listProviderStates
+      summary: Persisted failure/retry state of every provider.
+      description: |
+        What the pipeline last recorded about each provider — cooldown, failure count, last
+        error, last success. It is read from the database, so it reflects the last scan rather
+        than a live probe.
+
+        This route returns a **bare JSON array**, not an envelope. When no provider state has
+        ever been recorded the body is `null`, not `[]` (the handler's slice is nil and JSON
+        encodes nil slices as null). Clients must treat a null body as an empty list.
+      responses:
+        "200":
+          description: One entry per provider state row, or `null` when there are none.
+          content:
+            application/json:
+              schema:
+                type: [array, "null"]
+                items:
+                  $ref: "#/components/schemas/ProviderState"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/providers:
+    get:
+      tags: [providers]
+      operationId: listProviders
+      summary: Every registered provider, including disabled ones.
+      description: |
+        Ordered by priority then id — the order enrichment will actually call them. Disabled
+        providers are included on purpose: hiding one would leave an operator unable to discover
+        that it exists, let alone re-enable it.
+
+        Unlike the other collection endpoints this envelope is always an array (`[]` when the
+        registry is empty), never `null`.
+      responses:
+        "200":
+          description: The registered providers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderList"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/providers/{id}:
+    get:
+      tags: [providers]
+      operationId: getProvider
+      summary: One registered provider.
+      parameters:
+        - $ref: "#/components/parameters/ProviderID"
+      responses:
+        "200":
+          description: The provider.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Provider"
+        "404":
+          description: No provider has this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: provider not found
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      tags: [providers]
+      operationId: updateProvider
+      summary: Change a provider's enabled flag and/or priority.
+      description: |
+        Both body fields are optional and independent: an omitted field is left unchanged, which
+        is why they are pointers server-side and why an explicit `false` or `0` is distinguishable
+        from an omission. A body that sets neither is rejected with 400 rather than answered with
+        a no-op 200.
+
+        The response describes **stored** state, re-read after the write, so it includes the half
+        of the setting the caller did not send. A failed persist returns 500 and leaves the
+        running configuration untouched.
+
+        Switching a provider **on** also clears any recorded failure/cooldown state for it: an
+        operator enabling a provider is asserting "this should work now", so a stale cooldown must
+        not keep it uncalled. That side effect is best-effort — if clearing fails, the enable still
+        succeeds and only expires server-side.
+      parameters:
+        - $ref: "#/components/parameters/ProviderID"
+      requestBody:
+        required: true
+        description: |
+          A JSON object. Unknown fields are ignored, not rejected. An empty body, a non-object
+          body, or an object with neither field set is a 400.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderPatchRequest"
+            examples:
+              disable:
+                value:
+                  enabled: false
+              reprioritise:
+                value:
+                  priority: 5
+      responses:
+        "200":
+          description: The provider as stored after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Provider"
+        "400":
+          description: The body was not a JSON object, or set neither `enabled` nor `priority`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                notAnObject:
+                  value:
+                    error: "invalid request body: expected a JSON object"
+                nothingRequested:
+                  value:
+                    error: request body must set enabled and/or priority
+        "404":
+          description: No provider has this id. Resolved before the write, so a client's mistake is never reported as a server fault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: provider not found
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/covers/{movie_id}:
+    get:
+      tags: [assets]
+      operationId: getCover
+      summary: The cover image of a movie.
+      description: |
+        Responds with the image itself. `Content-Type` is derived by the server from the stored
+        file's extension (a `.jpg` cover is `image/jpeg`), so the media types below are the set a
+        client must be prepared to accept — not a choice the client can make.
+
+        The file path stored in the database is validated before it is opened: a remote URL, a
+        relative path, or a path escaping the configured assets root is answered with 404, never
+        served. That is why several distinct causes share one status.
+      parameters:
+        - $ref: "#/components/parameters/MovieIDPath"
+      responses:
+        "200":
+          description: The image bytes.
+          headers:
+            Content-Type:
+              description: Derived from the stored file's extension.
+              schema:
+                type: string
+                examples: [image/jpeg, image/png, image/webp]
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: The id is not an integer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: invalid movie id
+        "404":
+          description: |
+            One of: no version of this movie has a cover, the stored path is not a local file
+            inside the assets root, or the file is missing on disk. The three cases are
+            distinguished only by the message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                noneStored:
+                  value:
+                    error: no cover for this movie
+                notLocal:
+                  value:
+                    error: cover file is not available locally
+                missing:
+                  value:
+                    error: cover file is missing on disk
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/artwork/{movie_id}/{type}:
+    get:
+      tags: [assets]
+      operationId: getArtwork
+      summary: Logo, clearart or discart of a movie.
+      description: |
+        Only three artwork types exist. Anything else is a 400 — this is not an extensible
+        namespace. Posters and backdrops are **not** served here: they are the movie's
+        `poster_path`/`backdrop_path`.
+
+        Artwork is usually recorded as a remote Fanart.tv URL rather than a local file, in which
+        case this endpoint answers 404 ("not available locally") instead of redirecting. Fetch the
+        URL when it is remote.
+      parameters:
+        - $ref: "#/components/parameters/MovieIDPath"
+        - name: type
+          in: path
+          required: true
+          description: The artwork kind.
+          schema:
+            type: string
+            enum: [logo, clearart, discart]
+      responses:
+        "200":
+          description: The image bytes.
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: The id is not an integer, or `type` is not one of the three known kinds.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                badId:
+                  value:
+                    error: invalid movie id
+                badType:
+                  value:
+                    error: invalid art type
+        "404":
+          description: |
+            One of: no artwork of this type is recorded for the movie, it is a remote URL rather
+            than a local file, or the file is missing on disk.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                noneStored:
+                  value:
+                    error: no artwork for this movie
+                notLocal:
+                  value:
+                    error: artwork file is not available locally
+                missing:
+                  value:
+                    error: artwork file is missing on disk
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+components:
+  parameters:
+    MovieID:
+      name: id
+      in: path
+      required: true
+      description: Numeric movie identifier, parsed as a signed 64-bit integer.
+      schema:
+        type: integer
+        format: int64
+    MovieIDPath:
+      name: movie_id
+      in: path
+      required: true
+      description: |
+        Numeric movie identifier. Defaults to the same meaning as `id` in `/api/v1/movies/{id}`,
+        but the parameter is named differently because it is the asset routes' own placeholder.
+      schema:
+        type: integer
+        format: int64
+    VersionID:
+      name: id
+      in: path
+      required: true
+      description: Numeric movie-version identifier.
+      schema:
+        type: integer
+        format: int64
+    ProviderID:
+      name: id
+      in: path
+      required: true
+      description: |
+        Stable provider key, e.g. `tmdb`, `omdb`, `fanart`, `trakt`, `watchmode`, `simkl`,
+        `ollama`. Case-sensitive; an unknown key is a 404.
+      schema:
+        type: string
+    Limit50:
+      name: limit
+      in: query
+      required: false
+      description: |
+        Maximum number of rows. Values <= 0 (including an absent value) fall back to 50; a value
+        that is not an integer also falls back to 50 rather than failing.
+      schema:
+        type: integer
+        default: 50
+    Offset:
+      name: offset
+      in: query
+      required: false
+      description: |
+        Rows to skip. Negative values are clamped to 0; a value that is not an integer is treated
+        as 0.
+      schema:
+        type: integer
+        default: 0
+
+  responses:
+    InternalError:
+      description: An unexpected server-side fault. The cause is logged, not returned.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: internal server error
+
+  schemas:
+    Error:
+      type: object
+      description: |
+        The only error shape this service emits. Every non-2xx JSON response, on every route,
+        is this object with exactly one member. Messages are short and stable in meaning but are
+        not a machine-readable code: branch on the HTTP status.
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: A short human-readable explanation.
+      additionalProperties: false
+
+    Health:
+      type: object
+      description: Constant liveness body.
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: ok
+
+    MovieListItem:
+      type: object
+      description: |
+        A movie as it appears in a list. Deliberately narrower than `MovieDetail`: list responses
+        omit cast, crew, taglines and versions.
+      required:
+        - id
+        - canonical_title
+        - year
+        - tmdb_id
+        - imdb_id
+        - total_versions
+        - plot
+        - poster_path
+        - backdrop_path
+        - score_imdb
+        - score_rotten_tomatoes
+        - score_metacritic
+        - enrichment_status
+      properties:
+        id:
+          type: integer
+          format: int64
+        canonical_title:
+          type: string
+        year:
+          type: integer
+          description: Release year, or 0 when unknown.
+        tmdb_id:
+          type: integer
+          description: TMDB identifier, or 0 when unenriched.
+        imdb_id:
+          type: string
+          description: IMDb identifier (e.g. `tt0111161`), or empty when unenriched.
+        total_versions:
+          type: integer
+          description: Number of physical versions recorded for this movie.
+        plot:
+          type: string
+        poster_path:
+          type: string
+          description: |
+            An absolute local path inside the assets root, or empty. It is not a URL and is not
+            served by this service; use the cover/artwork routes or fetch it directly from disk
+            via a file server.
+        backdrop_path:
+          type: string
+        score_imdb:
+          type: number
+          format: double
+          description: IMDb rating on a 0-10 scale, or 0 when unrated/unknown.
+        score_rotten_tomatoes:
+          type: integer
+          description: Rotten Tomatoes percentage (0-100), or 0 when unknown.
+        score_metacritic:
+          type: integer
+          description: Metacritic score (0-100), or 0 when unknown.
+        enrichment_status:
+          type: string
+          description: |
+            Free-form pipeline status as last recorded, e.g. `complete`, `pending`, or empty.
+            It is not an enum in the implementation and must be treated as opaque.
+
+    MovieListPage:
+      type: object
+      description: |
+        The list envelope for `/api/v1/movies`. It carries the paging values that were actually
+        applied, after clamping, so a caller can page without re-deriving the defaults.
+      required: [movies, count, limit, offset]
+      properties:
+        movies:
+          type: [array, "null"]
+          description: |
+            One page of movies. The handler's slice is nil when the page is empty, and JSON
+            encodes a nil slice as `null`, so an empty page is `null` rather than `[]`.
+          items:
+            $ref: "#/components/schemas/MovieListItem"
+        count:
+          type: integer
+          description: Number of items in `movies` — not the total number of movies.
+        limit:
+          type: integer
+          description: The page size actually applied.
+        offset:
+          type: integer
+          description: The offset actually applied.
+      additionalProperties: false
+
+    MovieSearchResult:
+      type: object
+      description: |
+        The search envelope. It differs from `MovieListPage`: it echoes the query and carries no
+        `limit`/`offset`, because search takes a result cap rather than a page.
+      required: [query, movies, count]
+      properties:
+        query:
+          type: string
+          description: The query as received (not trimmed, not normalised).
+        movies:
+          type: [array, "null"]
+          description: Matches; `null` when nothing matched.
+          items:
+            $ref: "#/components/schemas/MovieListItem"
+        count:
+          type: integer
+      additionalProperties: false
+
+    CastMember:
+      type: object
+      required: [name, character, order, profile_path]
+      properties:
+        name:
+          type: string
+        character:
+          type: string
+        order:
+          type: integer
+          description: Billing order as reported by the source; 0 is the top billing.
+        profile_path:
+          type: string
+
+    CrewMember:
+      type: object
+      required: [name, department, job, profile_path]
+      properties:
+        name:
+          type: string
+        department:
+          type: string
+        job:
+          type: string
+        profile_path:
+          type: string
+
+    MovieDetail:
+      type: object
+      description: |
+        A movie with its full metadata and every version. Array-valued members are decoded from
+        JSON text columns and are replaced with `[]` when the stored text is not valid JSON, so
+        they are never `null` — except `versions`, which is appended to directly and is `null`
+        when the movie has no versions recorded.
+      required:
+        - id
+        - canonical_title
+        - original_title
+        - year
+        - tmdb_id
+        - imdb_id
+        - plot
+        - tagline
+        - language
+        - origin_country
+        - genres
+        - keywords
+        - cast
+        - crew
+        - actors
+        - score_imdb
+        - score_rotten_tomatoes
+        - score_metacritic
+        - score_tmdb
+        - runtime
+        - certification
+        - poster_path
+        - backdrop_path
+        - logo_path
+        - clearart_path
+        - discart_path
+        - release_date
+        - total_versions
+        - enrichment_status
+        - enrichment_version
+        - last_enriched_at
+        - enrichment_sources
+        - versions
+      properties:
+        id:
+          type: integer
+          format: int64
+        canonical_title:
+          type: string
+        original_title:
+          type: string
+        year:
+          type: integer
+        tmdb_id:
+          type: integer
+        imdb_id:
+          type: string
+        plot:
+          type: string
+        tagline:
+          type: string
+        language:
+          type: string
+          description: ISO 639-1 code as recorded, e.g. `en`; empty when unknown.
+        origin_country:
+          type: array
+          description: |
+            A JSON array of country codes that the deployment stores as a text column. The
+            service does not currently populate it, so it is normally `[]`.
+          items:
+            type: string
+        genres:
+          type: array
+          items:
+            type: string
+        keywords:
+          type: array
+          items:
+            type: string
+        cast:
+          type: array
+          items:
+            $ref: "#/components/schemas/CastMember"
+        crew:
+          type: array
+          items:
+            $ref: "#/components/schemas/CrewMember"
+        actors:
+          type: string
+          description: A flattened, comma-separated actor list kept alongside the structured `cast`.
+        score_imdb:
+          type: number
+          format: double
+        score_rotten_tomatoes:
+          type: integer
+        score_metacritic:
+          type: integer
+        score_tmdb:
+          type: number
+          format: double
+          description: TMDB user rating on a 0-10 scale, or 0 when unknown.
+        runtime:
+          type: integer
+          description: Duration in minutes; 0 when unknown.
+        certification:
+          type: string
+          description: Age rating as reported by the source (e.g. `R`, `12A`); empty when unknown.
+        poster_path:
+          type: string
+        backdrop_path:
+          type: string
+        logo_path:
+          type: string
+          description: |
+            Usually a remote Fanart.tv URL, which is why `/api/v1/artwork/{movie_id}/logo`
+            answers 404 for it.
+        clearart_path:
+          type: string
+        discart_path:
+          type: string
+        release_date:
+          type: string
+          description: |
+            Stored as the source supplied it. The implementation does not normalise or validate
+            it, so it may be `YYYY-MM-DD`, a different shape, or empty — it is not a `date`.
+        total_versions:
+          type: integer
+        enrichment_status:
+          type: string
+          description: Opaque pipeline status, e.g. `complete`, `pending`.
+        enrichment_version:
+          type: integer
+          description: Incremented by the enricher; 0 means never enriched.
+        last_enriched_at:
+          type: string
+          description: |
+            A timestamp as stored, or empty. The implementation neither parses nor formats it,
+            so no `format: date-time` is claimed.
+        enrichment_sources:
+          type: array
+          description: Which providers contributed, as recorded.
+          items:
+            type: string
+        versions:
+          type: [array, "null"]
+          description: |
+            Every recorded file for the movie, ordered by file path. `null` when the movie has no
+            versions (a nil slice in the handler), not `[]`.
+          items:
+            $ref: "#/components/schemas/Version"
+
+    Version:
+      type: object
+      description: |
+        One physical copy of a movie. Field values are whatever the analysis pipeline recorded;
+        most are empty or zero until that version has been analysed, which is why
+        `processing_status` accompanies them.
+      required:
+        - id
+        - movie_id
+        - endpoint_id
+        - directory_path
+        - file_path
+        - remote_url
+        - quality
+        - quality_label
+        - quality_score
+        - subtitle_languages
+        - cover_path
+        - thumbnail_low_path
+        - thumbnail_high_path
+        - frame_paths
+        - video_codec
+        - video_profile
+        - video_bitrate
+        - video_framerate
+        - video_resolution
+        - video_hdr
+        - container_format
+        - overall_bitrate
+        - duration_seconds
+        - fingerprint
+        - processing_status
+        - analyzed_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        movie_id:
+          type: integer
+          format: int64
+        endpoint_id:
+          type: string
+          description: Identifier of the storage endpoint the file was found on.
+        directory_path:
+          type: string
+        file_path:
+          type: string
+        remote_url:
+          type: string
+          description: |
+            A remote location for the file, when the version has one. Defaults to a local path's
+            empty value; not validated as a URL.
+        quality:
+          type: string
+          description: Short quality bucket as computed, e.g. `1080p`; empty until analysed.
+        quality_label:
+          type: string
+          description: Human-facing quality label.
+        quality_score:
+          type: integer
+          description: Numeric quality ranking used to pick a best version.
+        subtitle_languages:
+          type: string
+          description: |
+            A single string of subtitle languages as recorded (not an array), empty when none.
+        cover_path:
+          type: string
+        thumbnail_low_path:
+          type: string
+        thumbnail_high_path:
+          type: string
+        frame_paths:
+          type: string
+          description: |
+            A single string holding the extracted frame paths, not an array: the schema follows
+            the column, which is text.
+        video_codec:
+          type: string
+        video_profile:
+          type: string
+        video_bitrate:
+          type: integer
+          format: int64
+        video_framerate:
+          type: number
+          format: double
+        video_resolution:
+          type: string
+        video_hdr:
+          type: string
+        container_format:
+          type: string
+        overall_bitrate:
+          type: integer
+          format: int64
+        duration_seconds:
+          type: number
+          format: double
+        fingerprint:
+          type: string
+          description: Content fingerprint used to recognise the same file again.
+        processing_status:
+          type: string
+          description: Opaque pipeline status, e.g. `pending`, `complete`.
+        analyzed_at:
+          type: [string, "null"]
+          description: |
+            When this version was last analysed, or `null` if never. The value is the stored
+            text — the implementation neither formats nor validates it, so no `format` is
+            claimed. Re-processing sets it to the empty string rather than null, so clients
+            must also accept `""`.
+
+    VersionList:
+      type: object
+      description: The envelope for a movie's versions.
+      required: [versions, count]
+      properties:
+        versions:
+          type: [array, "null"]
+          description: The member is null when the movie has no versions.
+          items:
+            $ref: "#/components/schemas/Version"
+        count:
+          type: integer
+      additionalProperties: false
+
+    Stream:
+      type: object
+      description: |
+        One audio or video stream inside a version, flattened from the analyser's per-stream
+        record. Fields irrelevant to a stream's type stay at their zero value rather than being
+        omitted, so a video stream still reports `channels: 0` and an audio stream still reports
+        `width: 0`.
+      required:
+        - index
+        - stream_type
+        - codec_name
+        - codec_long_name
+        - profile
+        - level
+        - width
+        - height
+        - bitrate
+        - framerate
+        - channels
+        - channel_layout
+        - sample_rate
+        - language
+        - title
+        - default_track
+        - forced_track
+        - hearing_impaired
+        - pix_fmt
+        - color_space
+        - color_primaries
+        - color_transfer
+        - hdr_type
+        - duration_seconds
+      properties:
+        index:
+          type: integer
+          description: The stream's index within the container.
+        stream_type:
+          type: string
+          description: One of video, audio or subtitle.
+        codec_name:
+          type: string
+        codec_long_name:
+          type: string
+        profile:
+          type: string
+        level:
+          type: string
+        width:
+          type: integer
+          description: Pixels; 0 for non-video streams.
+        height:
+          type: integer
+        bitrate:
+          type: integer
+          format: int64
+        framerate:
+          type: number
+          format: double
+        channels:
+          type: integer
+          description: Audio channel count; 0 for non-audio streams.
+        channel_layout:
+          type: string
+        sample_rate:
+          type: integer
+        language:
+          type: string
+        title:
+          type: string
+          description: Track title from the container, or empty.
+        default_track:
+          type: boolean
+        forced_track:
+          type: boolean
+        hearing_impaired:
+          type: boolean
+        pix_fmt:
+          type: string
+        color_space:
+          type: string
+        color_primaries:
+          type: string
+        color_transfer:
+          type: string
+        hdr_type:
+          type: string
+        duration_seconds:
+          type: number
+          format: double
+
+    StreamList:
+      type: object
+      description: The envelope for a version's streams.
+      required: [streams, count]
+      properties:
+        streams:
+          type: [array, "null"]
+          description: The member is null when the version has no recorded streams.
+          items:
+            $ref: "#/components/schemas/Stream"
+        count:
+          type: integer
+      additionalProperties: false
+
+    CatalogStats:
+      type: object
+      description: |
+        Catalogue counters. `complete`/`incomplete` are complements of each other, counted from
+        the recorded status columns rather than from file checks.
+      required:
+        - movie_count
+        - version_count
+        - complete_movies
+        - incomplete_movies
+        - complete_versions
+        - incomplete_versions
+        - missing_covers
+        - missing_posters
+        - api_keys_configured
+      properties:
+        movie_count:
+          type: integer
+        version_count:
+          type: integer
+        complete_movies:
+          type: integer
+          description: Movies whose `enrichment_status` is exactly `complete`.
+        incomplete_movies:
+          type: integer
+          description: Movies whose enrichment status is anything else, including unset.
+        complete_versions:
+          type: integer
+          description: Versions whose `processing_status` is exactly `complete`.
+        incomplete_versions:
+          type: integer
+        missing_covers:
+          type: integer
+          description: Versions with no cover path.
+        missing_posters:
+          type: integer
+          description: Movies with no poster path.
+        api_keys_configured:
+          type: integer
+          description: |
+            A hard-coded count of the enrichment sources the build knows about. It is not derived
+            from the configuration, so it does not prove any key is configured or valid — read
+            `/api/v1/providers` for actual usability.
+      additionalProperties: false
+
+    ProviderState:
+      type: object
+      description: |
+        Persisted failure/retry state of one provider, as recorded by the pipeline. Field
+        presence is asymmetric on purpose and reflects the Go struct's JSON tags: the fields
+        with `omitempty` are omitted when unset, while `cooldown_until` is always present.
+      required:
+        - provider_name
+        - state
+        - cooldown_until
+        - consecutive_failures
+        - retry_count
+      properties:
+        provider_name:
+          type: string
+        state:
+          type: string
+          description: |
+            The recorded health state. One of `unknown`, `healthy`, `degraded`, `cooling_down`,
+            `auth_failed`, `disabled`, `unavailable`. Free-form in the column, so treat an
+            unseen value as opaque rather than as an error.
+        cooldown_until:
+          type: string
+          format: date-time
+          description: |
+            Always present, RFC 3339. When no cooldown is recorded this is the zero time rendered
+            in UTC (`0001-01-01T00:00:00Z`), not null and not omitted.
+        consecutive_failures:
+          type: integer
+        last_error_code:
+          type: integer
+          description: HTTP status of the last failure. Omitted when never recorded.
+        last_error_message:
+          type: string
+          description: Human-readable last error. Omitted when never recorded.
+        last_success_at:
+          type: string
+          format: date-time
+          description: RFC 3339. Omitted when the provider has never succeeded.
+        last_failure_at:
+          type: string
+          format: date-time
+          description: RFC 3339. Omitted when the provider has never failed.
+        retry_count:
+          type: integer
+      # last_error_code / last_success_at / last_failure_at carry `omitempty` in Go; they are
+      # absent from the body when unset, which is why they are not in `required`.
+      additionalProperties: false
+
+    Provider:
+      type: object
+      description: |
+        One registered enrichment provider. `enabled` and `health` are separate facts and are
+        reported together on purpose: an operator-disabled provider with rejected credentials
+        shows both, so one never conceals the other.
+      required:
+        - id
+        - name
+        - version
+        - kind
+        - capabilities
+        - enabled
+        - priority
+        - source
+        - health
+      properties:
+        id:
+          type: string
+          description: Stable provider key. Never changes once shipped.
+        name:
+          type: string
+        version:
+          type: string
+        kind:
+          type: string
+          description: What the provider is fundamentally for; descriptive only.
+          enum: [metadata, availability, artwork, llm]
+        capabilities:
+          type: array
+          description: |
+            What the provider may be asked to do. Always an array (never null), and the values
+            are a closed set — selection happens by capability, not by `kind`.
+          items:
+            type: string
+            enum: [search, details, availability, artwork, chat]
+        enabled:
+          type: boolean
+          description: The operator switch, persisted. Independent of `health`.
+        priority:
+          type: integer
+          description: Lower is called earlier. Ordering across the registry is priority then id.
+        source:
+          type: string
+          description: Where the setting came from, e.g. a persisted override or the built-in default.
+        health:
+          $ref: "#/components/schemas/ProviderHealth"
+      additionalProperties: false
+
+    ProviderHealth:
+      type: object
+      description: |
+        The provider's own condition plus a reason a human can act on. `reason` is never empty
+        for a provider that cannot be used: when the provider reported no reason of its own, the
+        service restates the observed state and names the action that clears it.
+      required: [state, reason, retry_after]
+      properties:
+        state:
+          type: string
+          description: |
+            Coarse health. `unknown` means health has not been observed yet and is usable;
+            `unavailable` means registered but never usable, and is deliberately distinct from
+            `disabled`, which records an operator's decision.
+          enum: [unknown, healthy, degraded, cooling_down, auth_failed, disabled, unavailable]
+        reason:
+          type: string
+          description: |
+            A sentence explaining why the provider is not usable, or empty when it is usable and
+            said nothing. Not machine-readable.
+        retry_after:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            RFC 3339 time after which the provider may be called again, or `null` when there is
+            no cooldown. Always present as a member (no `omitempty`), so `null` is the "none"
+            value a client checks for.
+      additionalProperties: false
+
+    ProviderList:
+      type: object
+      description: The envelope for `/api/v1/providers`.
+      required: [providers]
+      properties:
+        providers:
+          type: array
+          description: Always an array — `[]` when nothing is registered, never `null`.
+          items:
+            $ref: "#/components/schemas/Provider"
+      additionalProperties: false
+
+    ProviderPatchRequest:
+      type: object
+      description: |
+        Partial update. Both members are optional and independently applied; omitting one leaves
+        it unchanged. A body that sets neither is a 400, and a body that is not an object is a 400
+        with a different message.
+      # "enabled and/or priority": expressed as an anyOf rather than minProperties, because a body
+      # that sets some other key is still rejected by the server.
+      anyOf:
+        - required: [enabled]
+        - required: [priority]
+      properties:
+        enabled:
+          type: boolean
+          description: Switch the provider on or off. Switching it on also clears its recorded failure state.
+        priority:
+          type: integer
+          description: New priority; lower is called earlier.
+      additionalProperties: true
+
+    ReprocessResult:
+      type: object
+      description: |
+        Acknowledges that the reset was applied. It does not report that processing happened: the
+        work is picked up later by the scanner CLI, named in `message`.
+      required: [movie_id, status, versions_reset, message]
+      properties:
+        movie_id:
+          type: integer
+          format: int64
+        status:
+          type: string
+          const: reprocessing_queued
+        versions_reset:
+          type: integer
+          description: How many versions had their processing status reset.
+        message:
+          type: string
+          description: A fixed instruction pointing at the scanner command that does the work.
+      additionalProperties: false
