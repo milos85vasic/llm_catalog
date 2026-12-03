@@ -137,11 +137,22 @@ type rateLimiter struct {
 	last     time.Time
 }
 
+// newRateLimiter builds a strict pacer: at most one request per 1/rate seconds.
+//
+// The bucket used to be sized `capacity = rate` AND prefilled to `rate`, so a fresh
+// limiter handed out `rate` requests (50 by default) immediately. With the parallel
+// scan that produced a blast of simultaneous provider calls and 429 storms at the
+// start of every run. A bucket of one keeps the first call immediate and paces the
+// rest; providers are not tolerant of bursts, so there is nothing to gain by
+// allowing them.
 func newRateLimiter(ratePerSecond float64) *rateLimiter {
+	if ratePerSecond <= 0 {
+		ratePerSecond = 1
+	}
 	return &rateLimiter{
 		rate:     ratePerSecond,
-		capacity: ratePerSecond,
-		tokens:   ratePerSecond,
+		capacity: 1,
+		tokens:   1, // the first request may go immediately
 		last:     time.Now(),
 	}
 }
@@ -152,22 +163,31 @@ func (rl *rateLimiter) wait() {
 
 	now := time.Now()
 	elapsed := now.Sub(rl.last).Seconds()
-	rl.last = now
-
 	rl.tokens += elapsed * rl.rate
 	if rl.tokens > rl.capacity {
 		rl.tokens = rl.capacity
 	}
+	rl.last = now
 
-	if rl.tokens < 1 {
-		waitTime := (1 - rl.tokens) / rl.rate
-		rl.mu.Unlock()
-		time.Sleep(time.Duration(waitTime * float64(time.Second)))
-		rl.mu.Lock()
-		rl.tokens = 0
-	} else {
+	if rl.tokens >= 1 {
 		rl.tokens--
+		return
 	}
+
+	// Wait out the deficit while STILL holding the lock.
+	//
+	// The previous version unlocked around time.Sleep, so every concurrent caller
+	// computed the same wait from the same token level and they all woke together:
+	// with the parallel scan that produced a burst of simultaneous provider requests
+	// and 429 storms at the start of a run. Holding the lock serialises callers, so
+	// each waits its own turn instead of all charging at once.
+	deficit := 1 - rl.tokens
+	waitTime := deficit / rl.rate
+	rl.tokens = 0
+	// Advance the refill clock by the reserved interval so the next caller does not
+	// refill the time we just spent sleeping.
+	rl.last = rl.last.Add(time.Duration(waitTime * float64(time.Second)))
+	time.Sleep(time.Duration(waitTime * float64(time.Second)))
 }
 
 // NewTMDB creates a TMDB provider client.

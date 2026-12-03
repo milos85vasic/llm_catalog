@@ -477,87 +477,23 @@ func (c *Client) isProviderReady(providerName string) (bool, error) {
 }
 
 // recordProviderFailure records a provider failure in the provider state.
+// recordProviderFailure delegates to the provider-state manager.
+//
+// This method used to carry its own copy of the cooldown logic, which had already
+// diverged from the db implementation: it treated only 401/403 as terminal and
+// still used an unguarded 1 << (n-1) that overflows negative at n >= 64, putting
+// cooldown_until in the past and turning a cooldown into a retry storm. Because
+// this copy was the one actually reached on the LLM path, the corrected logic in
+// db was never applied. There is now a single implementation.
 func (c *Client) recordProviderFailure(providerName string, errorCode *int, errorMessage string) error {
-	ps, err := c.psm.GetProviderState(providerName)
-	if err != nil {
-		return err
-	}
-
-	now := time.Now().UTC()
+	code := 0
 	if errorCode != nil {
-		ps.LastErrorCode = errorCode
+		code = *errorCode
 	}
-	ps.LastErrorMessage = errorMessage
-	ps.LastFailureAt = &now
-	ps.ConsecutiveFailures++
-	ps.UpdatedAt = now
-	ps.TotalFailures++
-
-	// Determine new state and cooldown
-	if errorCode != nil && (*errorCode == 401 || *errorCode == 403) {
-		ps.State = ProviderStateAuthFailed
-		ps.CooldownUntil = now.Add(24 * time.Hour)
-		ps.TotalAuthFailures++
-		if err := c.psm.UpdateProviderState(ps); err != nil {
-			return err
-		}
-		// Record admin notification event
-		if err := c.psm.RecordProviderEvent(providerName, EventStateTransition,
-			nil, &ps.State, errorCode, errorMessage, nil, nil); err != nil {
-			slog.Warn("record admin notification event failed", "provider", providerName, "error", err)
-		}
-		// Notify admin
-		if err := c.notifyAdminIfNeeded(providerName, ps); err != nil {
-			slog.Warn("admin notification failed", "provider", providerName, "error", err)
-		}
-		return nil
-	}
-
-	// Calculate cooldown with exponential backoff
-	baseCooldown := ProviderStateConstants[providerName]
-	if baseCooldown == 0 {
-		baseCooldown = 1
-	}
-	cooldownSeconds := baseCooldown
-	if ps.ConsecutiveFailures > 1 {
-		cooldownSeconds = baseCooldown * (1 << (ps.ConsecutiveFailures - 1))
-		if cooldownSeconds > MaxCooldownSeconds {
-			cooldownSeconds = MaxCooldownSeconds
-		}
-	}
-	ps.CooldownUntil = now.Add(time.Duration(cooldownSeconds) * time.Second)
-	ps.State = ProviderStateCoolingDown
-
-	if err := c.psm.UpdateProviderState(ps); err != nil {
-		return err
-	}
-	return c.psm.RecordProviderEvent(providerName, EventCooldownStart,
-		nil, &ps.State, errorCode, errorMessage, &cooldownSeconds, nil)
+	return c.psm.UpdateProviderStateAfterFailure(providerName, code, errorMessage)
 }
 
 // recordProviderSuccess records a successful API call for a provider.
-func (c *Client) recordProviderSuccess(providerName string) error {
-	ps, err := c.psm.GetProviderState(providerName)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	ps.State = ProviderStateHealthy
-	ps.ConsecutiveFailures = 0
-	ps.RetryCount = 0
-	ps.LastSuccessAt = &now
-	ps.LastErrorCode = nil
-	ps.LastErrorMessage = ""
-	ps.CooldownUntil = now
-	ps.UpdatedAt = now
-
-	if err := c.psm.UpdateProviderState(ps); err != nil {
-		return err
-	}
-	return c.psm.RecordProviderEvent(providerName, EventStateTransition,
-		nil, &ps.State, nil, "", nil, nil)
-}
-
 // recordTokenUsage records token usage from a provider response.
 func (c *Client) recordTokenUsage(providerName string, promptTokens, completionTokens, totalTokens int) {
 	// Mutate atomically: concurrent workers would otherwise lose increments when
@@ -611,21 +547,4 @@ func parseIdentification(content string) (*IdentificationResult, error) {
 		return nil, fmt.Errorf("parse identification JSON: %w", err)
 	}
 	return &result, nil
-}
-
-// notifyAdminIfNeeded sends an admin notification if the provider has failed 3+ times consecutively.
-func (c *Client) notifyAdminIfNeeded(providerName string, ps *db.ProviderState) error {
-	if ps.ConsecutiveFailures < 3 {
-		return nil
-	}
-	now := time.Now().UTC()
-	if ps.AdminNotifiedAt != nil && now.Sub(*ps.AdminNotifiedAt) < time.Hour {
-		return nil // Already notified recently
-	}
-	ps.AdminNotifiedAt = &now
-	if err := c.psm.UpdateProviderState(ps); err != nil {
-		return err
-	}
-	return c.psm.RecordProviderEvent(providerName, EventAdminNotified,
-		nil, &ps.State, ps.LastErrorCode, ps.LastErrorMessage, nil, nil)
 }

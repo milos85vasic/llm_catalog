@@ -192,7 +192,7 @@ func HandleListMovies(database *sql.DB) gin.HandlerFunc {
 			limit, offset,
 		)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 		defer rows.Close()
@@ -203,10 +203,16 @@ func HandleListMovies(database *sql.DB) gin.HandlerFunc {
 			if err := rows.Scan(&m.ID, &m.CanonicalTitle, &m.Year, &m.TMDBID, &m.IMDBID,
 				&m.TotalVersions, &m.Plot, &m.PosterPath, &m.BackdropPath,
 				&m.ScoreIMDB, &m.ScoreRottenTomatoes, &m.ScoreMetacritic, &m.EnrichmentStatus); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				respondInternalError(c, err)
 				return
 			}
 			movies = append(movies, m)
+		}
+
+		// A mid-iteration failure must not be reported as a successful, truncated list.
+		if err := rows.Err(); err != nil {
+			respondInternalError(c, err)
+			return
 		}
 
 		c.JSON(http.StatusOK, gin.H{
@@ -258,7 +264,7 @@ func HandleGetMovie(database *sql.DB) gin.HandlerFunc {
 			return
 		}
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 
@@ -291,7 +297,7 @@ func HandleGetMovie(database *sql.DB) gin.HandlerFunc {
 			id,
 		)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 		defer rows.Close()
@@ -306,10 +312,16 @@ func HandleGetMovie(database *sql.DB) gin.HandlerFunc {
 				&v.OverallBitrate, &v.DurationSeconds, &v.Fingerprint, &v.ProcessingStatus,
 				&v.AnalyzedAt,
 			); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				respondInternalError(c, err)
 				return
 			}
 			m.Versions = append(m.Versions, v)
+		}
+
+		// A mid-iteration failure must not be reported as a successful, truncated list.
+		if err := rows.Err(); err != nil {
+			respondInternalError(c, err)
+			return
 		}
 
 		c.JSON(http.StatusOK, m)
@@ -337,7 +349,7 @@ func HandleGetMovieVersions(database *sql.DB) gin.HandlerFunc {
 			id,
 		)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 		defer rows.Close()
@@ -353,10 +365,16 @@ func HandleGetMovieVersions(database *sql.DB) gin.HandlerFunc {
 				&v.OverallBitrate, &v.DurationSeconds, &v.Fingerprint, &v.ProcessingStatus,
 				&v.AnalyzedAt,
 			); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				respondInternalError(c, err)
 				return
 			}
 			versions = append(versions, v)
+		}
+
+		// A mid-iteration failure must not be reported as a successful, truncated list.
+		if err := rows.Err(); err != nil {
+			respondInternalError(c, err)
+			return
 		}
 
 		c.JSON(http.StatusOK, gin.H{
@@ -399,7 +417,7 @@ func HandleGetVersion(database *sql.DB) gin.HandlerFunc {
 			return
 		}
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 
@@ -427,7 +445,7 @@ func HandleGetVersionStreams(database *sql.DB) gin.HandlerFunc {
 			id,
 		)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 		defer rows.Close()
@@ -443,10 +461,16 @@ func HandleGetVersionStreams(database *sql.DB) gin.HandlerFunc {
 				&s.ColorSpace, &s.ColorPrimaries, &s.ColorTransfer, &s.HDRType,
 				&s.DurationSeconds, &tags,
 			); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				respondInternalError(c, err)
 				return
 			}
 			streams = append(streams, s)
+		}
+
+		// A mid-iteration failure must not be reported as a successful, truncated list.
+		if err := rows.Err(); err != nil {
+			respondInternalError(c, err)
+			return
 		}
 
 		c.JSON(http.StatusOK, gin.H{
@@ -482,7 +506,7 @@ func HandleSearchMovies(database *sql.DB) gin.HandlerFunc {
 			q, q, limit,
 		)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 		defer rows.Close()
@@ -493,10 +517,16 @@ func HandleSearchMovies(database *sql.DB) gin.HandlerFunc {
 			if err := rows.Scan(&m.ID, &m.CanonicalTitle, &m.Year, &m.TMDBID, &m.IMDBID,
 				&m.TotalVersions, &m.Plot, &m.PosterPath, &m.BackdropPath,
 				&m.ScoreIMDB, &m.ScoreRottenTomatoes, &m.ScoreMetacritic, &m.EnrichmentStatus); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				respondInternalError(c, err)
 				return
 			}
 			movies = append(movies, m)
+		}
+
+		// A mid-iteration failure must not be reported as a successful, truncated list.
+		if err := rows.Err(); err != nil {
+			respondInternalError(c, err)
+			return
 		}
 
 		c.JSON(http.StatusOK, gin.H{
@@ -505,6 +535,20 @@ func HandleSearchMovies(database *sql.DB) gin.HandlerFunc {
 			"count":  len(movies),
 		})
 	}
+}
+
+// respondInternalError logs the real cause and returns a generic message.
+//
+// Handlers used to write err.Error() straight into the JSON body, which leaked SQL
+// statements, table and column names, and filesystem paths to any client. The detail
+// belongs in the server log, not the response.
+func respondInternalError(c *gin.Context, err error) {
+	slog.Error("api request failed",
+		"method", c.Request.Method,
+		"path", c.Request.URL.Path,
+		"error", err,
+	)
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
 }
 
 // resolveLocalAsset validates a stored asset path before it is served.
@@ -557,7 +601,7 @@ func HandleCover(database *sql.DB, assetsRoot string) gin.HandlerFunc {
 			return
 		}
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 
@@ -602,7 +646,7 @@ func HandleArtwork(database *sql.DB, assetsRoot string) gin.HandlerFunc {
 			return
 		}
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 
@@ -634,7 +678,7 @@ func HandleReprocessMovie(database *sql.DB) gin.HandlerFunc {
 		// The movie must exist: without this check an unknown id silently returns 200.
 		var exists int
 		if err := database.QueryRow(`SELECT COUNT(*) FROM movies WHERE id = ?`, id).Scan(&exists); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 		if exists == 0 {
@@ -648,7 +692,7 @@ func HandleReprocessMovie(database *sql.DB) gin.HandlerFunc {
 			id,
 		)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 		defer rows.Close()
@@ -657,7 +701,7 @@ func HandleReprocessMovie(database *sql.DB) gin.HandlerFunc {
 		for rows.Next() {
 			var vid int64
 			if err := rows.Scan(&vid); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				respondInternalError(c, err)
 				return
 			}
 			versionIDs = append(versionIDs, vid)
@@ -672,13 +716,19 @@ func HandleReprocessMovie(database *sql.DB) gin.HandlerFunc {
 			}
 		}
 
+		// A mid-iteration failure must not be reported as a successful, truncated list.
+		if err := rows.Err(); err != nil {
+			respondInternalError(c, err)
+			return
+		}
+
 		// Reset movie enrichment status
 		_, err = database.Exec(
 			`UPDATE movies SET enrichment_status = 'pending', last_enriched_at = '' WHERE id = ?`,
 			id,
 		)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 
@@ -723,7 +773,7 @@ func HandleProviderStates(database *sql.DB) gin.HandlerFunc {
 		psm := db.NewProviderStateManager(database)
 		states, err := psm.GetAllProviderStates()
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondInternalError(c, err)
 			return
 		}
 
