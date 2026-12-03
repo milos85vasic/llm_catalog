@@ -480,3 +480,58 @@ provider that no running catalogue could use.
   would never reach the provider either way, and the test would measure the skip gate rather
   than the operator switch.
 - Simkl live completion is unchanged and still deferred on a real application key.
+
+---
+
+## Correction and three fixes: the external provider did not reach the pipeline
+
+An earlier entry claimed feature 002's SC-002 was proven - "an external provider participates in
+enrichment exactly like a built-in" - on the strength of `providers probe` returning candidates.
+That was wrong. A probe exercises the client; it says nothing about whether the pipeline ever
+routes work to the provider. Investigating properly found three defects.
+
+### 1. The pipeline could not reach an external provider at all
+Every enrichment stage names its provider by constant. The registry's enablement predicate could
+switch known ids off but could never introduce a new one, so a provider registered through the
+contract - listed in the API, enabled, healthy, reachable - was never asked anything.
+
+Fixed with `Enricher.SetExternalProviders` plus a merge stage that discovers enabled external
+providers through the contract and fills only empty fields, so a provider from outside this
+repository cannot rewrite what the built-in ladder established.
+
+Evidence, from an instrumented provider during a real scan:
+```
+CALL method=describe params={}
+CALL method=health params={}          (x3, the gate checking it)
+CALL method=details params={'ref': {'tmdb_id': 199327, 'imdb_id': 'tt2856930', ...}}
+```
+
+### 2. Re-enrichment was close to a no-op for already-catalogued movies
+`UpsertMovieTx`'s UPDATE branch wrote nine columns. Everything else - `enrichment_sources`,
+`last_enriched_at`, genres, cast, poster and artwork paths, runtime, certification - was discarded
+after the first insert. This is why the external contribution never appeared: it *did* merge, then
+the write dropped it.
+
+`COALESCE` alone was not enough either: it guards NULL, not `''`, so a provider with nothing to say
+would erase a good stored value. Now `COALESCE(NULLIF(?, ''), column)`.
+`total_versions` stays out deliberately - it is derived by `RefreshTotalVersionsTx`.
+
+### 3. Certification held scores
+`movieRowFromMovie` seeded `Certification` from `movie.Rating`, and the country lookup below is
+guarded on the field being empty - so the real age rating could never replace it. 621 movies
+carried an IMDb-style score in an age-rating column.
+The existing rows are deliberately **not** rewritten: a bare number is not always wrong (UK "18",
+FSK "12" are legitimate), so a blanket numeric rule would destroy real data. They correct
+themselves on re-enrichment.
+
+### Verified after the fixes - same movie, same scan
+```
+before  enrichment_sources=["tmdb","watchmode","trakt"]  last_enriched_at=17:51  runtime=?
+after   enrichment_sources=["tmdb","trakt","sample"]     last_enriched_at=21:25  runtime=108
+```
+
+### Process note
+Two of these were found only because the symptom ("the contribution is not in the database") was
+chased instead of explained away. Along the way I wasted a cycle on a stale binary again:
+`go build ./...` type-checks but writes no executable, so a scan ran code from before the wiring.
+`bin/catalog` is now rebuilt explicitly whenever behaviour is being observed.
