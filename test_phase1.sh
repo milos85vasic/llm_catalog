@@ -14,12 +14,36 @@ cd "$PROJECT_DIR"
 
 BINARY="./bin/catalog"
 API_BIN="./bin/api"
-DB_PATH="./data/movie_catalog.sqlite"
-DB_BACKUP="./data/movie_catalog.sqlite.bak"
 CONFIG="config.yaml"
 CONFIG_BACKUP="config.yaml.bak"
-LOG_DIR="./logs"
-TEST_LOG="/tmp/phase1_test.log"
+
+# Storage locations are operator-configurable (see the storage: block in
+# config.yaml) and default outside the repository, on the large data volume.
+# Never hardcode ./data here: that silently tested the wrong database once the
+# storage paths became configurable.
+resolve_paths() {
+    local key value
+    while IFS='=' read -r key value; do
+        case "$key" in
+            CATALOG_DB_PATH)    DB_PATH="$value" ;;
+            CATALOG_LOGS_DIR)   LOG_DIR="$value" ;;
+            CATALOG_TEMP_DIR)   TEMP_DIR="$value" ;;
+            CATALOG_ASSETS_ROOT) ASSETS_ROOT="$value" ;;
+        esac
+    done < <("$BINARY" paths 2>/dev/null)
+
+    DB_PATH="${DB_PATH:-./data/movie_catalog.sqlite}"
+    LOG_DIR="${LOG_DIR:-./logs}"
+    TEMP_DIR="${TEMP_DIR:-/tmp}"
+    DB_BACKUP="${DB_PATH}.bak"
+    TEST_LOG="${TEMP_DIR}/phase1_test.log"
+}
+
+# Binaries must exist before the paths can be resolved.
+if [ ! -x "$BINARY" ]; then
+    go build -o "$BINARY" ./cmd/catalog
+fi
+resolve_paths
 
 PASS=0
 FAIL=0

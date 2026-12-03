@@ -29,6 +29,8 @@ func main() {
 		runResetDB()
 	case "status":
 		runStatus()
+	case "paths":
+		runPaths()
 	case "version":
 		fmt.Println("llm-catalog v0.1.0 (Phase 1)")
 	default:
@@ -47,6 +49,7 @@ func printUsage() {
 	fmt.Println("  rescan      Efficient rescan — process only new/changed titles")
 	fmt.Println("  reset-db    Delete the database and start over with an empty catalogue")
 	fmt.Println("  status      Show catalogue summary")
+	fmt.Println("  paths       Print resolved storage paths (database, assets, temp, logs)")
 	fmt.Println("  version     Show binary version")
 }
 
@@ -101,6 +104,28 @@ func runScan(rescanOnly bool) {
 	if err := s.Scan(rescanOnly); err != nil {
 		fmt.Fprintf(os.Stderr, "scan failed: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+// runPaths prints the resolved storage locations so scripts and operators can
+// discover where the catalogue actually lives instead of guessing about defaults
+func runPaths() {
+	cfg, err := config.Load("config.yaml")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Emit shell-friendly KEY=value lines so callers can eval or grep them.
+	fmt.Printf("CATALOG_DB_PATH=%s\n", cfg.Database.Path)
+	fmt.Printf("CATALOG_ASSETS_ROOT=%s\n", cfg.Assets.Root)
+	fmt.Printf("CATALOG_TEMP_DIR=%s\n", cfg.Storage.TempDir)
+	fmt.Printf("CATALOG_LOGS_DIR=%s\n", cfg.Storage.LogsDir)
+	fmt.Printf("CATALOG_STATE_FILE=%s\n", cfg.Storage.StateFile)
+	fmt.Printf("CATALOG_STORAGE_BASE=%s\n", cfg.Storage.BaseDir)
+
+	for _, w := range cfg.Warnings {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 	}
 }
 
