@@ -131,3 +131,59 @@
   (primary) is unaffected.
 - ~12% of films are `partial`: obscure titles genuinely absent from TMDB/OMDB.
 - Phase 2 (clients) not started. FTP/NFS/HTTPS/WebDAV endpoints are future work.
+
+---
+
+## Cycle: full retest + clean rebuild + validation rescan (2026-12-03, night)
+
+### Full retest
+- `scripts/ci-local.sh`: **RESULT PASS** — gofmt, build, vet, test, shellcheck.
+- `go test -race ./internal/scanner ./internal/db ./internal/llm`: clean.
+- Phase 1 suite in an isolated workspace on /mnt/DATA7TB: **27 passed, 0 failed**
+  (fresh scan, schema, rescan-no-duplication, endpoint enable/disable,
+  subtitle matching, API server).
+
+### Clean rebuild (reset + full scan of both endpoints)
+`scan complete processed=872 skipped_disc_internal=4 skipped_unidentified=5`
+
+| Metric | Before fixes | Delivered |
+|---|---|---|
+| Movies | 688 (incl. junk) | **680** |
+| Versions | 886 (13 duplicates) | **866** |
+| `year = 0` | 7 | **0** |
+| Numeric-only titles | 5 | **0** |
+| `BDMV`/`.m2ts` versions | 4 | **0** |
+| `analyzed_at` populated | 0 / 886 | **865 / 866** |
+| Duplicate `(movie, file)` | 13 | **0** |
+| Duplicate `(version, path)` assets | 0 | **0** |
+| Enrichment complete | 605 | **608 (89.4%)** |
+| Assets (all with sha256) | 10,565 | **10,669** |
+| Video streams | 2,426 | **2,410** |
+| trakt / watchmode contributing | no (404) | **yes — watchmode reached 617 movies** |
+
+### Issue found by the rebuild and fixed
+4 of 872 files (0.46%) were lost to transient `SQLITE_BUSY` on the movie/version
+write. Write transactions are serialised in-process, but provider-health updates
+share the same SQLite file and pool, so a writer can still time out. `withWriteTx`
+and `upsertMovie` now retry a bounded 5 times with linear backoff on lock
+contention only. Orphan reconciliation also runs at scan END now, not just at
+start — one movie ("Elevation", 2024) had its phase-1 row committed and its version
+insert fail, leaving a row with no versions.
+
+### Validation rescan (incremental, on the delivered database)
+- `processed=874`, orphan movies reclaimed, the previously-failed files reprocessed.
+- **0 duplicates** (movie+file, title+year, asset path), **0 orphan movies**,
+  **0 `total_versions` mismatches**, 866/866 processing complete.
+- **0 `SQLITE_BUSY`** (was 4) and **0 failed files** — the retry fix holds.
+
+### Remaining non-bugs, verified
+- watchmode logged 4 × HTTP 429 out of ~621 calls. It is already paced at 1 req/s and
+  still enriched 617 movies; the cooldown handled it correctly. No code change due.
+- simkl: `{"error":"client_id_failed"}` — the configured simkl.client_id is
+  byte-identical to trakt's. Operator action: create a Simkl app key.
+- fcm-router: localhost:19280 not running. DeepSeek (primary) unaffected.
+- 1 version unanalysed: genuinely unreadable media (`ffprobe: Invalid data found`).
+
+### System health at hand-off
+Root filesystem 441G free (75%); all project data on /mnt/DATA7TB (6.4T free,
+assets 1.2G, database 18M). No stray catalog/ffmpeg/ffprobe/du/find processes.
