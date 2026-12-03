@@ -1,0 +1,494 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"time"
+)
+
+// ProviderState represents the operational state of a metadata provider.
+type ProviderState struct {
+	ProviderName      string    `json:"provider_name"`
+	State             string    `json:"state"` // healthy, cooling_down, testing, auth_failed
+	CooldownUntil     time.Time `json:"cooldown_until"`
+	ConsecutiveFailures int      `json:"consecutive_failures"`
+	LastErrorCode     *int      `json:"last_error_code,omitempty"`
+	LastErrorMessage  string    `json:"last_error_message,omitempty"`
+	LastSuccessAt     *time.Time `json:"last_success_at,omitempty"`
+	LastFailureAt     *time.Time `json:"last_failure_at,omitempty"`
+	AdminNotifiedAt   *time.Time `json:"admin_notified_at,omitempty"`
+	RetryCount        int       `json:"retry_count"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// ProviderEvent represents an audit log entry for provider state changes.
+type ProviderEvent struct {
+	ID             int64     `json:"id"`
+	ProviderName   string    `json:"provider_name"`
+	EventType      string    `json:"event_type"` // state_transition, cooldown_start, cooldown_end, test_call, test_success, test_failure, admin_notified
+	OldState       *string   `json:"old_state,omitempty"`
+	NewState       *string   `json:"new_state,omitempty"`
+	ErrorCode      *int      `json:"error_code,omitempty"`
+	ErrorMessage   string    `json:"error_message,omitempty"`
+	CooldownSeconds *int     `json:"cooldown_seconds,omitempty"`
+	RetryCount     *int      `json:"retry_count,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// ProviderStateManager manages provider cooldown and retry state.
+type ProviderStateManager struct {
+	database *sql.DB
+}
+
+// NewProviderStateManager creates a new provider state manager.
+func NewProviderStateManager(database *sql.DB) *ProviderStateManager {
+	return &ProviderStateManager{database: database}
+}
+
+// ProviderStateConstants defines cooldown defaults and limits.
+var ProviderStateConstants = map[string]int{
+	"tmdb":     1,   // seconds
+	"omdb":     1,
+	"fanarttv": 1,
+	"watchmode":1,
+	"trakt":    1,
+	"simkl":    1,
+	"llm":      5,   // FCM Router rate limit
+}
+
+// MaxCooldownSeconds is the maximum cooldown cap (5 minutes).
+const MaxCooldownSeconds = 300
+
+// ProviderState constants.
+const (
+	ProviderStateHealthy      = "healthy"
+	ProviderStateCoolingDown  = "cooling_down"
+	ProviderStateTesting      = "testing"
+	ProviderStateAuthFailed   = "auth_failed"
+)
+
+// ProviderEventType constants.
+const (
+	EventStateTransition    = "state_transition"
+	EventCooldownStart      = "cooldown_start"
+	EventCooldownEnd        = "cooldown_end"
+	EventTestCall           = "test_call"
+	EventTestSuccess        = "test_success"
+	EventTestFailure        = "test_failure"
+	EventAdminNotified      = "admin_notified"
+)
+
+// MaxTestRetries is the maximum number of test call retries before extending cooldown.
+const MaxTestRetries = 3
+
+// ProviderEndpointTestConfig defines the test endpoint for each provider.
+var ProviderEndpointTestConfig = map[string]string{
+	"tmdb":     "/3/movie/550",           // Fight Club details
+	"omdb":     "/?apikey=TEST&i=tt0110912", // Pulp Fiction
+	"fanarttv": "/movie/550/logo",
+	"watchmode": "/title/tt0110912/details",
+	"trakt":    "/movies/tt0110912/summary",
+	"simkl":    "/search/movie/tt0110912",
+	"llm":      "/v1/chat/completions",
+}
+
+// Ensure tables exist.
+func (psm *ProviderStateManager) EnsureTables() error {
+	schema := `
+CREATE TABLE IF NOT EXISTS provider_state (
+    provider_name TEXT PRIMARY KEY,
+    state TEXT NOT NULL DEFAULT 'healthy',
+    cooldown_until TEXT NOT NULL,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_error_code INTEGER,
+    last_error_message TEXT,
+    last_success_at TEXT,
+    last_failure_at TEXT,
+    admin_notified_at TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_state_cooldown ON provider_state(cooldown_until);
+CREATE INDEX IF NOT EXISTS idx_provider_state_state ON provider_state(state);
+
+CREATE TABLE IF NOT EXISTS provider_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_name TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    old_state TEXT,
+    new_state TEXT,
+    error_code INTEGER,
+    error_message TEXT,
+    cooldown_seconds INTEGER,
+    retry_count INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_events_provider ON provider_events(provider_name, created_at);
+CREATE INDEX IF NOT EXISTS idx_provider_events_type ON provider_events(event_type);
+`
+	_, err := psm.database.Exec(schema)
+	if err != nil {
+		return fmt.Errorf("create provider_state tables: %w", err)
+	}
+	return nil
+}
+
+// GetProviderState returns the current state for a provider, or creates a healthy default.
+func (psm *ProviderStateManager) GetProviderState(providerName string) (*ProviderState, error) {
+	var ps ProviderState
+	var cooldownUntil, createdAt, updatedAt string
+	var lastErrorCode, lastErrorMessage sql.NullString
+	var lastSuccessAtNull, lastFailureAtNull, adminNotifiedAtNull sql.NullString
+
+	err := psm.database.QueryRow(`
+		SELECT provider_name, state, cooldown_until, consecutive_failures,
+			last_error_code, last_error_message, last_success_at, last_failure_at,
+			admin_notified_at, retry_count, created_at, updated_at
+		FROM provider_state WHERE provider_name = ?`,
+		providerName,
+	).Scan(
+		&ps.ProviderName, &ps.State, &cooldownUntil, &ps.ConsecutiveFailures,
+		&lastErrorCode, &lastErrorMessage, &lastSuccessAtNull, &lastFailureAtNull,
+		&adminNotifiedAtNull, &ps.RetryCount, &createdAt, &updatedAt,
+	)
+
+	if err == sql.ErrNoRows {
+		// Create default healthy state
+		now := time.Now().UTC()
+		ps = ProviderState{
+			ProviderName:      providerName,
+			State:             ProviderStateHealthy,
+			CooldownUntil:     now,
+			ConsecutiveFailures: 0,
+			RetryCount:        0,
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		}
+		if err := psm.InsertProviderState(&ps); err != nil {
+			return nil, fmt.Errorf("insert provider state: %w", err)
+		}
+		return &ps, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query provider state: %w", err)
+	}
+
+	ps.CooldownUntil, _ = time.Parse(time.RFC3339, cooldownUntil)
+	ps.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+	ps.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAt)
+	if lastErrorCode.Valid {
+		var code int
+		fmt.Sscanf(lastErrorCode.String, "%d", &code)
+		ps.LastErrorCode = &code
+	}
+	ps.LastErrorMessage = lastErrorMessage.String
+	if lastSuccessAtNull.Valid {
+		t, _ := time.Parse(time.RFC3339, lastSuccessAtNull.String)
+		ps.LastSuccessAt = &t
+	}
+	if lastFailureAtNull.Valid {
+		t, _ := time.Parse(time.RFC3339, lastFailureAtNull.String)
+		ps.LastFailureAt = &t
+	}
+	if adminNotifiedAtNull.Valid {
+		t, _ := time.Parse(time.RFC3339, adminNotifiedAtNull.String)
+		ps.AdminNotifiedAt = &t
+	}
+	return &ps, nil
+}
+
+// InsertProviderState inserts a new provider state record.
+func (psm *ProviderStateManager) InsertProviderState(ps *ProviderState) error {
+	_, err := psm.database.Exec(`
+		INSERT INTO provider_state (provider_name, state, cooldown_until, consecutive_failures,
+			last_error_code, last_error_message, last_success_at, last_failure_at,
+			admin_notified_at, retry_count, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ps.ProviderName, ps.State, ps.CooldownUntil.Format(time.RFC3339),
+		ps.ConsecutiveFailures, ps.lastErrorCodeString(), ps.LastErrorMessage,
+		ps.lastSuccessAtString(), ps.lastFailureAtString(),
+		ps.lastAdminNotifiedAtString(), ps.RetryCount,
+		ps.CreatedAt.Format(time.RFC3339), ps.UpdatedAt.Format(time.RFC3339),
+	)
+	if err != nil {
+		return fmt.Errorf("insert provider state: %w", err)
+	}
+	return nil
+}
+
+// UpdateProviderState updates an existing provider state record.
+func (psm *ProviderStateManager) UpdateProviderState(ps *ProviderState) error {
+	_, err := psm.database.Exec(`
+		UPDATE provider_state SET state = ?, cooldown_until = ?, consecutive_failures = ?,
+			last_error_code = ?, last_error_message = ?, last_success_at = ?,
+			last_failure_at = ?, admin_notified_at = ?, retry_count = ?,
+			updated_at = ?
+		WHERE provider_name = ?`,
+		ps.State, ps.CooldownUntil.Format(time.RFC3339), ps.ConsecutiveFailures,
+		ps.lastErrorCodeString(), ps.LastErrorMessage,
+		ps.lastSuccessAtString(), ps.lastFailureAtString(),
+		ps.lastAdminNotifiedAtString(), ps.RetryCount,
+		time.Now().UTC().Format(time.RFC3339), ps.ProviderName,
+	)
+	if err != nil {
+		return fmt.Errorf("update provider state: %w", err)
+	}
+	return nil
+}
+
+// RecordProviderEvent records an audit event for a provider state change.
+func (psm *ProviderStateManager) RecordProviderEvent(providerName, eventType string,
+	oldState, newState *string, errorCode *int, errorMessage string,
+	cooldownSeconds *int, retryCount *int) error {
+	_, err := psm.database.Exec(`
+		INSERT INTO provider_events (provider_name, event_type, old_state, new_state,
+			error_code, error_message, cooldown_seconds, retry_count, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		providerName, eventType,
+		ptrToString(oldState), ptrToString(newState),
+		ptrToInt(errorCode), errorMessage,
+		ptrToInt(cooldownSeconds), ptrToInt(retryCount),
+		time.Now().UTC().Format(time.RFC3339),
+	)
+	if err != nil {
+		return fmt.Errorf("record provider event: %w", err)
+	}
+	return nil
+}
+
+// IsProviderReady checks if a provider is ready to be called (not in cooldown or auth_failed).
+func (psm *ProviderStateManager) IsProviderReady(providerName string) (bool, error) {
+	ps, err := psm.GetProviderState(providerName)
+	if err != nil {
+		return false, err
+	}
+	if ps.State == ProviderStateAuthFailed {
+		return false, nil
+	}
+	if ps.State == ProviderStateCoolingDown && time.Now().Before(ps.CooldownUntil) {
+		return false, nil
+	}
+	return true, nil
+}
+
+// UpdateProviderStateAfterSuccess records a successful API call for a provider.
+func (psm *ProviderStateManager) UpdateProviderStateAfterSuccess(providerName string) error {
+	ps, err := psm.GetProviderState(providerName)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	ps.State = ProviderStateHealthy
+	ps.ConsecutiveFailures = 0
+	ps.RetryCount = 0
+	ps.LastSuccessAt = &now
+	ps.LastErrorCode = nil
+	ps.LastErrorMessage = ""
+	ps.CooldownUntil = now
+	ps.UpdatedAt = now
+
+	if err := psm.UpdateProviderState(ps); err != nil {
+		return err
+	}
+	return psm.RecordProviderEvent(providerName, EventStateTransition,
+		nil, &ps.State, nil, "", nil, nil)
+}
+
+// UpdateProviderStateAfterFailure records a failed API call for a provider.
+func (psm *ProviderStateManager) UpdateProviderStateAfterFailure(providerName string, errorCode int, errorMessage string) error {
+	ps, err := psm.GetProviderState(providerName)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+	ps.LastErrorCode = &errorCode
+	ps.LastErrorMessage = errorMessage
+	ps.LastFailureAt = &now
+	ps.ConsecutiveFailures++
+	ps.UpdatedAt = now
+
+	// Determine new state and cooldown
+	if errorCode == 401 || errorCode == 403 {
+		ps.State = ProviderStateAuthFailed
+		ps.CooldownUntil = now.Add(24 * time.Hour)
+		if err := psm.UpdateProviderState(ps); err != nil {
+			return err
+		}
+		// Notify admin
+		if err := psm.RecordProviderEvent(providerName, EventStateTransition,
+			nil, &ps.State, &errorCode, errorMessage, nil, nil); err != nil {
+			slog.Warn("record admin notification event failed", "provider", providerName, "error", err)
+		}
+		return nil
+	}
+
+	// Calculate cooldown with exponential backoff
+	baseCooldown := ProviderStateConstants[ps.ProviderName]
+	if baseCooldown == 0 {
+		baseCooldown = 1
+	}
+	cooldownSeconds := baseCooldown
+	if ps.ConsecutiveFailures > 1 {
+		cooldownSeconds = baseCooldown * (1 << (ps.ConsecutiveFailures - 1))
+		if cooldownSeconds > MaxCooldownSeconds {
+			cooldownSeconds = MaxCooldownSeconds
+		}
+	}
+	ps.CooldownUntil = now.Add(time.Duration(cooldownSeconds) * time.Second)
+	ps.State = ProviderStateCoolingDown
+
+	if err := psm.UpdateProviderState(ps); err != nil {
+		return err
+	}
+	return psm.RecordProviderEvent(providerName, EventCooldownStart,
+		nil, &ps.State, &errorCode, errorMessage, &cooldownSeconds, nil)
+}
+
+// CanAttemptTestCall checks if a provider in cooling_down state can attempt a test call.
+func (psm *ProviderStateManager) CanAttemptTestCall(providerName string) (bool, error) {
+	ps, err := psm.GetProviderState(providerName)
+	if err != nil {
+		return false, err
+	}
+	if ps.State != ProviderStateCoolingDown {
+		return false, nil
+	}
+	if time.Now().Before(ps.CooldownUntil) {
+		return false, nil
+	}
+	return true, nil
+}
+
+// UpdateProviderStateAfterTestCall records a test call attempt.
+func (psm *ProviderStateManager) UpdateProviderStateAfterTestCall(providerName string, success bool, errorCode *int, errorMessage string) error {
+	ps, err := psm.GetProviderState(providerName)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+
+	if success {
+		ps.State = ProviderStateHealthy
+		ps.ConsecutiveFailures = 0
+		ps.RetryCount = 0
+		ps.CooldownUntil = now
+		ps.LastSuccessAt = &now
+		ps.LastErrorCode = nil
+		ps.LastErrorMessage = ""
+		if err := psm.UpdateProviderState(ps); err != nil {
+			return err
+		}
+		return psm.RecordProviderEvent(providerName, EventTestSuccess,
+			nil, &ps.State, nil, "", nil, nil)
+	}
+
+	// Test failed
+	ps.RetryCount++
+	if ps.RetryCount >= MaxTestRetries {
+		// Extend cooldown
+		cooldownSeconds := ProviderStateConstants[ps.ProviderName]
+		if cooldownSeconds == 0 {
+			cooldownSeconds = 1
+		}
+		extendedCooldown := cooldownSeconds * (1 << ps.ConsecutiveFailures)
+		if extendedCooldown > MaxCooldownSeconds {
+			extendedCooldown = MaxCooldownSeconds
+		}
+		ps.CooldownUntil = now.Add(time.Duration(extendedCooldown) * time.Second)
+		ps.State = ProviderStateCoolingDown
+		ps.RetryCount = 0
+		if errorCode != nil {
+			ps.LastErrorCode = errorCode
+		}
+		if errorMessage != "" {
+			ps.LastErrorMessage = errorMessage
+		}
+		ps.LastFailureAt = &now
+		if err := psm.UpdateProviderState(ps); err != nil {
+			return err
+		}
+		// Notify admin on test failure after retries
+		if err := psm.RecordProviderEvent(providerName, EventTestFailure,
+			nil, &ps.State, errorCode, errorMessage, &extendedCooldown, nil); err != nil {
+			slog.Warn("record test failure event failed", "provider", providerName, "error", err)
+		}
+		if err := psm.notifyAdminIfNeeded(providerName, ps); err != nil {
+			slog.Warn("admin notification failed", "provider", providerName, "error", err)
+		}
+		return nil
+	}
+
+	// Still retrying
+	if err := psm.UpdateProviderState(ps); err != nil {
+		return err
+	}
+	return psm.RecordProviderEvent(providerName, EventTestCall,
+		nil, &ps.State, errorCode, errorMessage, nil, &ps.RetryCount)
+}
+
+// notifyAdminIfNeeded sends an admin notification if the provider has failed 3+ times consecutively.
+func (psm *ProviderStateManager) notifyAdminIfNeeded(providerName string, ps *ProviderState) error {
+	if ps.ConsecutiveFailures < 3 {
+		return nil
+	}
+	now := time.Now().UTC()
+	if ps.AdminNotifiedAt != nil && now.Sub(*ps.AdminNotifiedAt) < time.Hour {
+		return nil // Already notified recently
+	}
+	ps.AdminNotifiedAt = &now
+	if err := psm.UpdateProviderState(ps); err != nil {
+		return err
+	}
+	return psm.RecordProviderEvent(providerName, EventAdminNotified,
+		nil, &ps.State, ps.LastErrorCode, ps.LastErrorMessage, nil, nil)
+}
+
+// Helper methods for NULL-safe conversions
+
+func (ps *ProviderState) lastErrorCodeString() string {
+	if ps.LastErrorCode == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d", *ps.LastErrorCode)
+}
+
+func (ps *ProviderState) lastSuccessAtString() string {
+	if ps.LastSuccessAt == nil {
+		return ""
+	}
+	return ps.LastSuccessAt.Format(time.RFC3339)
+}
+
+func (ps *ProviderState) lastFailureAtString() string {
+	if ps.LastFailureAt == nil {
+		return ""
+	}
+	return ps.LastFailureAt.Format(time.RFC3339)
+}
+
+func (ps *ProviderState) lastAdminNotifiedAtString() string {
+	if ps.AdminNotifiedAt == nil {
+		return ""
+	}
+	return ps.AdminNotifiedAt.Format(time.RFC3339)
+}
+
+func ptrToString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func ptrToInt(i *int) int {
+	if i == nil {
+		return 0
+	}
+	return *i
+}

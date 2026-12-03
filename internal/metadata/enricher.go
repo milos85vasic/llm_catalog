@@ -10,6 +10,7 @@ import (
 
 	"llm-catalog/internal/analyzer"
 	"llm-catalog/internal/config"
+	"llm-catalog/internal/db"
 	"llm-catalog/internal/llm"
 	"llm-catalog/internal/parser"
 )
@@ -23,6 +24,7 @@ type Enricher struct {
 	trakt     *TraktClient
 	simkl     *SimklClient
 	llm       *llm.Client
+	psm       *db.ProviderStateManager
 	cfg       config.Scanner
 	logger    *slog.Logger
 }
@@ -36,6 +38,7 @@ func NewEnricher(
 	trakt *TraktClient,
 	simkl *SimklClient,
 	llm *llm.Client,
+	psm *db.ProviderStateManager,
 	cfg config.Scanner,
 ) *Enricher {
 	return &Enricher{
@@ -46,6 +49,7 @@ func NewEnricher(
 		trakt:     trakt,
 		simkl:     simkl,
 		llm:       llm,
+		psm:       psm,
 		cfg:       cfg,
 		logger:    slog.Default(),
 	}
@@ -55,6 +59,7 @@ func NewEnricher(
 // It validates the result and retries with fallbacks until complete or all fail.
 func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, analysis *analyzer.VideoAnalysis) (*Movie, error) {
 	var lastErr error
+	var m *Movie
 
 	// Stage 1: TMDB Search with clean title + year
 	title := parsed.Title
@@ -63,87 +68,136 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 		year = fmt.Sprintf("%d", parsed.Year)
 	}
 
-	m, err := e.enrichWithTMDB(ctx, title, year)
+	// Check if TMDB provider is ready (not in cooldown or auth_failed)
+	tmdbReady, err := e.psm.IsProviderReady("tmdb")
 	if err != nil {
-		lastErr = err
-		e.logger.Warn("TMDB enrichment failed", "title", title, "year", year, "error", err)
-	} else if m != nil {
-		// Validate the result
-		if e.validateMovie(m) {
-			// Enrich with Watchmode streaming availability
-			if e.watchmode != nil && m.TMDBID > 0 {
-				if wmResp, err := e.watchmode.SearchByTMDBID(ctx, m.TMDBID); err == nil && wmResp != nil {
-					wmMovie := wmResp.ToMovie()
-					if len(wmMovie.WatchProviders) > 0 {
-						m.WatchProviders = wmMovie.WatchProviders
-					}
-					if m.ReleaseDate == "" && wmMovie.ReleaseDate != "" {
-						m.ReleaseDate = wmMovie.ReleaseDate
-					}
-					if m.Runtime == 0 && wmMovie.Runtime > 0 {
-						m.Runtime = wmMovie.Runtime
-					}
-					if m.Rating == "" && wmMovie.Rating != "" {
-						m.Rating = wmMovie.Rating
-					}
-					m.EnrichmentSources = append(m.EnrichmentSources, "watchmode")
-				}
+		e.logger.Warn("TMDB provider state check failed", "error", err)
+	} else if !tmdbReady {
+		e.logger.Warn("TMDB provider not ready (cooldown or auth_failed), skipping")
+	}
+
+	if tmdbReady {
+		m, err := e.enrichWithTMDB(ctx, title, year)
+		if err != nil {
+			lastErr = err
+			// Record failure in provider state
+			if perr := e.psm.UpdateProviderStateAfterFailure("tmdb", extractErrorCode(err), err.Error()); perr != nil {
+				e.logger.Warn("failed to record TMDB provider state", "error", perr)
 			}
-			// Enrich with Trakt.tv metadata
-			if e.trakt != nil && m.TMDBID > 0 {
-				if tm, err := e.trakt.GetMovie(ctx, m.TMDBID); err == nil && tm != nil {
-					tmMovie := tm.ToMovie()
-					// Merge Trakt fields
-					if tmMovie.Rating != "" {
-						m.Rating = tmMovie.Rating
-					}
-					if tmMovie.Plot != "" && len(tmMovie.Plot) > len(m.Plot) {
-						m.Plot = tmMovie.Plot
-					}
-					if len(tmMovie.Genres) > 0 && len(m.Genres) == 0 {
-						m.Genres = tmMovie.Genres
-					}
-					if len(tmMovie.Cast) > 0 && len(m.Cast) == 0 {
-						m.Cast = tmMovie.Cast
-					}
-					m.EnrichmentSources = append(m.EnrichmentSources, "trakt")
-				}
+			e.logger.Warn("TMDB enrichment failed", "title", title, "year", year, "error", err)
+		} else if m != nil {
+			// Record success
+			if perr := e.psm.UpdateProviderStateAfterSuccess("tmdb"); perr != nil {
+				e.logger.Warn("failed to record TMDB provider success", "error", perr)
 			}
-			// Enrich with Simkl metadata
-			if e.simkl != nil && m.TMDBID > 0 {
-				if sm, err := e.simkl.SearchMovie(ctx, m.TMDBID); err == nil && sm != nil {
-					smMovie := sm.ToMovie()
-					// Merge Simkl fields
-					if smMovie.Rating != "" {
-						m.Rating = smMovie.Rating
+			// Validate the result
+			if e.validateMovie(m) {
+				// Enrich with Watchmode streaming availability
+				watchReady, werr := e.psm.IsProviderReady("watchmode")
+				if werr != nil {
+					e.logger.Warn("Watchmode provider state check failed", "error", werr)
+				} else if watchReady && e.watchmode != nil && m.TMDBID > 0 {
+					if wmResp, err := e.watchmode.SearchByTMDBID(ctx, m.TMDBID); err == nil && wmResp != nil {
+						wmMovie := wmResp.ToMovie()
+						if len(wmMovie.WatchProviders) > 0 {
+							m.WatchProviders = wmMovie.WatchProviders
+						}
+						if m.ReleaseDate == "" && wmMovie.ReleaseDate != "" {
+							m.ReleaseDate = wmMovie.ReleaseDate
+						}
+						if m.Runtime == 0 && wmMovie.Runtime > 0 {
+							m.Runtime = wmMovie.Runtime
+						}
+						if m.Rating == "" && wmMovie.Rating != "" {
+							m.Rating = wmMovie.Rating
+						}
+						m.EnrichmentSources = append(m.EnrichmentSources, "watchmode")
+					} else if err != nil {
+						// Record Watchmode failure
+						if perr := e.psm.UpdateProviderStateAfterFailure("watchmode", extractErrorCode(err), err.Error()); perr != nil {
+							e.logger.Warn("failed to record Watchmode provider state", "error", perr)
+						}
 					}
-					if smMovie.Plot != "" && len(smMovie.Plot) > len(m.Plot) {
-						m.Plot = smMovie.Plot
-					}
-					if len(smMovie.Genres) > 0 && len(m.Genres) == 0 {
-						m.Genres = smMovie.Genres
-					}
-					if len(smMovie.Cast) > 0 && len(m.Cast) == 0 {
-						m.Cast = smMovie.Cast
-					}
-					m.EnrichmentSources = append(m.EnrichmentSources, "simkl")
 				}
+				// Enrich with Trakt.tv metadata
+				traktReady, terr := e.psm.IsProviderReady("trakt")
+				if terr != nil {
+					e.logger.Warn("Trakt provider state check failed", "error", terr)
+				} else if traktReady && e.trakt != nil && m.TMDBID > 0 {
+					if tm, err := e.trakt.GetMovie(ctx, m.TMDBID); err == nil && tm != nil {
+						tmMovie := tm.ToMovie()
+						// Merge Trakt fields
+						if tmMovie.Rating != "" {
+							m.Rating = tmMovie.Rating
+						}
+						if tmMovie.Plot != "" && len(tmMovie.Plot) > len(m.Plot) {
+							m.Plot = tmMovie.Plot
+						}
+						if len(tmMovie.Genres) > 0 && len(m.Genres) == 0 {
+							m.Genres = tmMovie.Genres
+						}
+						if len(tmMovie.Cast) > 0 && len(m.Cast) == 0 {
+							m.Cast = tmMovie.Cast
+						}
+						m.EnrichmentSources = append(m.EnrichmentSources, "trakt")
+					} else if err != nil {
+						if perr := e.psm.UpdateProviderStateAfterFailure("trakt", extractErrorCode(err), err.Error()); perr != nil {
+							e.logger.Warn("failed to record Trakt provider state", "error", perr)
+						}
+					}
+				}
+				// Enrich with Simkl metadata
+				simklReady, serr := e.psm.IsProviderReady("simkl")
+				if serr != nil {
+					e.logger.Warn("Simkl provider state check failed", "error", serr)
+				} else if simklReady && e.simkl != nil && m.TMDBID > 0 {
+					if sm, err := e.simkl.SearchMovie(ctx, m.TMDBID); err == nil && sm != nil {
+						smMovie := sm.ToMovie()
+						// Merge Simkl fields
+						if smMovie.Rating != "" {
+							m.Rating = smMovie.Rating
+						}
+						if smMovie.Plot != "" && len(smMovie.Plot) > len(m.Plot) {
+							m.Plot = smMovie.Plot
+						}
+						if len(smMovie.Genres) > 0 && len(m.Genres) == 0 {
+							m.Genres = smMovie.Genres
+						}
+						if len(smMovie.Cast) > 0 && len(m.Cast) == 0 {
+							m.Cast = smMovie.Cast
+						}
+						m.EnrichmentSources = append(m.EnrichmentSources, "simkl")
+					} else if err != nil {
+						if perr := e.psm.UpdateProviderStateAfterFailure("simkl", extractErrorCode(err), err.Error()); perr != nil {
+							e.logger.Warn("failed to record Simkl provider state", "error", perr)
+						}
+					}
+				}
+				e.enrichArtwork(ctx, m)
+				return m, nil
 			}
-			e.enrichArtwork(ctx, m)
-			return m, nil
+			e.logger.Warn("TMDB result failed validation", "title", title)
+			lastErr = fmt.Errorf("tmdb validation failed for %q", title)
 		}
-		e.logger.Warn("TMDB result failed validation", "title", title)
-		lastErr = fmt.Errorf("tmdb validation failed for %q", title)
 	}
 
 	// Stage 2: OMDB fallback (by IMDB ID if available, or title+year)
-	if e.omdb != nil && len(e.omdb.apiKeys) > 0 {
+	omdbReady, oerr := e.psm.IsProviderReady("omdb")
+	if oerr != nil {
+		e.logger.Warn("OMDB provider state check failed", "error", oerr)
+	} else if omdbReady && e.omdb != nil && len(e.omdb.apiKeys) > 0 {
 		m, err = e.enrichWithOMDB(ctx, m, title, year)
 		if err != nil {
 			lastErr = err
+			if perr := e.psm.UpdateProviderStateAfterFailure("omdb", extractErrorCode(err), err.Error()); perr != nil {
+				e.logger.Warn("failed to record OMDB provider state", "error", perr)
+			}
 			e.logger.Warn("OMDB enrichment failed", "error", err)
 		} else if m != nil {
 			if e.validateMovie(m) {
+				if perr := e.psm.UpdateProviderStateAfterSuccess("omdb"); perr != nil {
+					e.logger.Warn("failed to record OMDB provider success", "error", perr)
+				}
 				e.enrichArtwork(ctx, m)
 				return m, nil
 			}
@@ -153,13 +207,22 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 	}
 
 	// Stage 3: LLM Disambiguation (only for ambiguous content)
-	if e.llm != nil && parsed.Confidence < e.cfg.MetadataConfidenceThreshold {
+	llmReady, lerr := e.psm.IsProviderReady("llm")
+	if lerr != nil {
+		e.logger.Warn("LLM provider state check failed", "error", lerr)
+	} else if llmReady && e.llm != nil && parsed.Confidence < e.cfg.MetadataConfidenceThreshold {
 		m, err = e.enrichWithLLM(ctx, parsed, analysis)
 		if err != nil {
 			lastErr = err
+			if perr := e.psm.UpdateProviderStateAfterFailure("llm", extractErrorCode(err), err.Error()); perr != nil {
+				e.logger.Warn("failed to record LLM provider state", "error", perr)
+			}
 			e.logger.Warn("LLM enrichment failed", "error", err)
 		} else if m != nil {
 			if e.validateMovie(m) {
+				if perr := e.psm.UpdateProviderStateAfterSuccess("llm"); perr != nil {
+					e.logger.Warn("failed to record LLM provider success", "error", perr)
+				}
 				e.enrichArtwork(ctx, m)
 				return m, nil
 			}
@@ -611,4 +674,27 @@ func (e *Enricher) mergeMovies(base, overlay *Movie) *Movie {
 	}
 	base.EnrichmentSources = append(base.EnrichmentSources, overlay.EnrichmentSources...)
 	return base
+}
+
+
+// extractErrorCode extracts an HTTP status code from an error message.
+// Provider errors may contain status codes in various formats.
+func extractErrorCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	errStr := err.Error()
+	// Try to extract a 3-digit HTTP status code from the error message
+	for i := 0; i <= len(errStr)-3; i++ {
+		if errStr[i] >= '0' && errStr[i] <= '9' &&
+			errStr[i+1] >= '0' && errStr[i+1] <= '9' &&
+			errStr[i+2] >= '0' && errStr[i+2] <= '9' {
+			code := 0
+			fmt.Sscanf(errStr[i:i+3], "%d", &code)
+			if code >= 100 && code <= 599 {
+				return code
+			}
+		}
+	}
+	return 0
 }
