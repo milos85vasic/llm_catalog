@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -790,5 +791,408 @@ func TestDedupePathsRemovesDuplicatesKeepsOrder(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("got %v, want %v", got, want)
 		}
+	}
+}
+
+// listInternalSkips returned by the helpers below are the paths that a Blu-ray
+// or DVD rip keeps for its own bookkeeping. Cataloguing them produced the junk
+// rows found after the live scan: movies titled 00000/00001/00002 with year 0.
+
+// TestShouldSkipDiscInternal pins the disc-internal rule on real and adversarial
+// paths: a directory segment named BDMV/VIDEO_TS/CERTIFICATE means the file is a
+// chunk of a disc, while a standalone .m2ts rip and a file whose *name* merely
+// contains "bdmv" must still be catalogued.
+func TestShouldSkipDiscInternal(t *testing.T) {
+	tests := []struct {
+		name     string
+		path     string
+		wantSkip bool
+		wantRoot string
+	}{
+		{
+			name:     "live m2ts chunk",
+			path:     "Филмови/Домаћи/Он – дракон/Он дракон/BDMV/STREAM/00001.m2ts",
+			wantSkip: true,
+			wantRoot: "Филмови/Домаћи/Он – дракон/Он дракон/BDMV",
+		},
+		{
+			name:     "playlist metadata",
+			path:     "Филмови/Домаћи/Он – дракон/Он дракон/BDMV/PLAYLIST/00000.mpls",
+			wantSkip: true,
+			wantRoot: "Филмови/Домаћи/Он – дракон/Он дракон/BDMV",
+		},
+		{
+			name:     "dvd vob",
+			path:     "Филмови/ДВД/Some Disc/VIDEO_TS/VTS_01_1.VOB",
+			wantSkip: true,
+			wantRoot: "Филмови/ДВД/Some Disc/VIDEO_TS",
+		},
+		{
+			name:     "absolute dvd ifo",
+			path:     "/media/movies/Some Disc/VIDEO_TS/VTS_01_0.IFO",
+			wantSkip: true,
+			wantRoot: "/media/movies/Some Disc/VIDEO_TS",
+		},
+		{
+			name:     "certificate backup",
+			path:     "/media/movies/Disc ISO/CERTIFICATE/BACKUP/Content000.cer",
+			wantSkip: true,
+			wantRoot: "/media/movies/Disc ISO/CERTIFICATE",
+		},
+		{
+			name:     "lowercase disc tree",
+			path:     "Филмови/Lower Case/bdmv/stream/00002.m2ts",
+			wantSkip: true,
+			wantRoot: "Филмови/Lower Case/bdmv",
+		},
+		{
+			name:     "windows separators",
+			path:     `\\nas\share\movies\Disc\BDMV\STREAM\00001.m2ts`,
+			wantSkip: true,
+			wantRoot: "//nas/share/movies/Disc/BDMV",
+		},
+		{
+			name:     "normal movie directory",
+			path:     "Филмови/Movie (2020)/movie.mkv",
+			wantSkip: false,
+		},
+		{
+			name:     "standalone m2ts outside a disc tree",
+			path:     "Филмови/Some.Film.2020.m2ts",
+			wantSkip: false,
+		},
+		{
+			name:     "bdmv in the file name only",
+			path:     "Филмови/Legit/movie.bdmv.mkv",
+			wantSkip: false,
+		},
+		{
+			name:     "bdmv as part of a directory name",
+			path:     "Филмови/My.BDMV.Rip.2020/movie.mkv",
+			wantSkip: false,
+		},
+		{
+			name:     "bdmv word in extension-ish name",
+			path:     "Филмови/Some.Film.2020.OUTSIDE.BDMV.m2ts",
+			wantSkip: false,
+		},
+		{
+			name:     "bare file name",
+			path:     "00001.m2ts",
+			wantSkip: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldSkipDiscInternal(tc.path); got != tc.wantSkip {
+				t.Fatalf("shouldSkipDiscInternal(%q) = %v, want %v", tc.path, got, tc.wantSkip)
+			}
+			root, ok := discInternalRoot(tc.path)
+			if ok != tc.wantSkip {
+				t.Fatalf("discInternalRoot(%q) ok = %v, want %v", tc.path, ok, tc.wantSkip)
+			}
+			if tc.wantSkip && root != tc.wantRoot {
+				t.Fatalf("discInternalRoot(%q) = %q, want %q", tc.path, root, tc.wantRoot)
+			}
+		})
+	}
+}
+
+// TestIdentificationProblem pins the rule that decides whether an identification
+// is honest enough to become a catalogue row. Every case is drawn from the live
+// catalogue or from a title that must keep working.
+func TestIdentificationProblem(t *testing.T) {
+	now := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name               string
+		title              string
+		year               int
+		providerIdentified bool
+		wantProblem        bool
+	}{
+		{name: "disc chunk number", title: "00001", year: 0, wantProblem: true},
+		{name: "zero chunk", title: "00000", year: 0, wantProblem: true},
+		{name: "empty title", title: "   ", year: 0, wantProblem: true},
+		{name: "single character title", title: "1", year: 2020, wantProblem: true},
+		{name: "unresolved junk title with no year", title: "gadkie lebedi 46 by bm11", year: 0, wantProblem: true},
+		{name: "quote artifact with no year", title: "To Capture The Kingsglaive ''T", year: 0, wantProblem: true},
+		{name: "numeric title without a provider match", title: "1917", year: 2019, wantProblem: true},
+		{name: "year before cinema existed", title: "Some Film", year: 1700, wantProblem: true},
+		{name: "year far past the horizon", title: "Some Film", year: now.Year() + 3, wantProblem: true},
+		{name: "provider identified but year zero", title: "Some Film", year: 0, providerIdentified: true, wantProblem: true},
+		{name: "valid title and year", title: "Silver Linings Playbook", year: 2012},
+		{name: "numeric title backed by a provider", title: "1917", year: 2019, providerIdentified: true},
+		{name: "earliest plausible year", title: "Roundhay Garden Scene", year: 1888},
+		{name: "year at the horizon", title: "Upcoming Film", year: now.Year() + 2},
+		{name: "non-latin title", title: "Он – дракон", year: 2015},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := identificationProblem(tc.title, tc.year, tc.providerIdentified, now)
+			if tc.wantProblem && got == "" {
+				t.Fatalf("identificationProblem(%q, %d, %v) = \"\", want a reason",
+					tc.title, tc.year, tc.providerIdentified)
+			}
+			if !tc.wantProblem && got != "" {
+				t.Fatalf("identificationProblem(%q, %d, %v) = %q, want no problem",
+					tc.title, tc.year, tc.providerIdentified, got)
+			}
+		})
+	}
+}
+
+// TestParsedIdentificationProblemOnlyRejectsHopelessParses guards the cheap
+// pre-filter from over-rejecting: a numeric title with a real year, or any usable
+// title, must still reach the providers.
+func TestParsedIdentificationProblemOnlyRejectsHopelessParses(t *testing.T) {
+	now := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+
+	rejected := []struct {
+		title string
+		year  int
+	}{
+		{title: "00001", year: 0},
+		{title: "", year: 0},
+		{title: "1", year: 0},
+		{title: "00003", year: 19999},
+	}
+	for _, tc := range rejected {
+		if got := parsedIdentificationProblem(tc.title, tc.year, now); got == "" {
+			t.Errorf("parsedIdentificationProblem(%q, %d) = \"\", want a reason to skip", tc.title, tc.year)
+		}
+	}
+
+	// A numeric title with a plausible year is a real film (1917) and must be
+	// looked up; a usable title must always be looked up.
+	looked := []struct {
+		title string
+		year  int
+	}{
+		{title: "1917", year: 2019},
+		{title: "00001", year: 2001},
+		{title: "gadkie lebedi 46 by bm11", year: 0},
+		{title: "To Capture The Kingsglaive ''T", year: 0},
+	}
+	for _, tc := range looked {
+		if got := parsedIdentificationProblem(tc.title, tc.year, now); got != "" {
+			t.Errorf("parsedIdentificationProblem(%q, %d) = %q, want no early rejection", tc.title, tc.year, got)
+		}
+	}
+}
+
+// captureHandler records slog records so the skip logging contract can be
+// asserted: one Info per disc directory, Warn per unidentifiable file.
+type captureHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *captureHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *captureHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.records = append(h.records, r)
+	return nil
+}
+
+func (h *captureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *captureHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *captureHandler) snapshot() []slog.Record {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]slog.Record, len(h.records))
+	copy(out, h.records)
+	return out
+}
+
+// TestDiscInternalSkipsLogOncePerDiscDir pins the operator contract that a disc
+// with hundreds of chunks does not flood the log: every chunk is counted, but
+// the disc directory is reported once at Info level (Warn is reserved for files
+// that a human may need to look at, which disc chunks are not).
+func TestDiscInternalSkipsLogOncePerDiscDir(t *testing.T) {
+	capture := &captureHandler{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(capture))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	s := &Scanner{}
+
+	discA := []string{
+		"Филмови/Он дракон/BDMV/STREAM/00000.m2ts",
+		"Филмови/Он дракон/BDMV/STREAM/00001.m2ts",
+		"Филмови/Он дракон/BDMV/STREAM/00002.m2ts",
+	}
+	for _, path := range discA {
+		s.recordSkip(skipDiscInternal, path, "inside disc")
+	}
+	s.recordSkip(skipDiscInternal, "Филмови/Други диск/BDMV/STREAM/00000.m2ts", "inside disc")
+
+	discSkipped, unidentifiedSkipped := s.skipCounts()
+	if discSkipped != 4 {
+		t.Fatalf("disc-internal skips = %d, want 4 (every chunk counts)", discSkipped)
+	}
+	if unidentifiedSkipped != 0 {
+		t.Fatalf("unidentified skips = %d, want 0", unidentifiedSkipped)
+	}
+
+	infoRecords := 0
+	for _, record := range capture.snapshot() {
+		if record.Level >= slog.LevelWarn {
+			t.Fatalf("disc-internal skip must not log at %s: %s", record.Level, record.Message)
+		}
+		if record.Level == slog.LevelInfo {
+			infoRecords++
+		}
+	}
+	if infoRecords != 2 {
+		t.Fatalf("info records = %d, want 2 (one per disc directory, not one per chunk)", infoRecords)
+	}
+
+	// An unidentifiable file is a human-visible problem and must be a warning.
+	s.recordSkip(skipUnidentified, "Филмови/Домаћи/junk.avi", "year is zero")
+	warnRecords := 0
+	for _, record := range capture.snapshot() {
+		if record.Level >= slog.LevelWarn {
+			warnRecords++
+		}
+	}
+	if warnRecords != 1 {
+		t.Fatalf("warning records = %d, want 1 for the unidentifiable file", warnRecords)
+	}
+	if _, unidentifiedSkipped = s.skipCounts(); unidentifiedSkipped != 1 {
+		t.Fatalf("unidentified skips = %d, want 1", unidentifiedSkipped)
+	}
+}
+
+// TestEnqueueSkipsUnidentifiable drives the real catalogue path: the disc chunks
+// and the unusable identifications from the live scan must never create a movie
+// or version row, while a valid title+year still must.
+func TestEnqueueSkipsUnidentifiable(t *testing.T) {
+	dir := t.TempDir()
+	database, err := db.Open(filepath.Join(dir, "scanner.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+	if err := db.Migrate(database); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	assetsCfg := config.Assets{
+		Root:            filepath.Join(dir, "assets"),
+		CoversDir:       "covers",
+		ThumbnailsDir:   "thumbnails",
+		FramesDir:       "frames",
+		ThumbnailFormat: "jpg",
+	}
+	cfg := &config.Config{
+		Assets: assetsCfg,
+		Scanner: config.Scanner{
+			FastScan:        true,
+			VideoExtensions: []string{".mkv", ".m2ts", ".avi", ".vob"},
+			// Leave the enricher and the LLM client nil: this test owns the
+			// decision, not the provider contracts.
+		},
+	}
+	s := New(cfg, database, nil, nil, assets.NewManager(assetsCfg))
+	ep := config.Endpoint{ID: "ep", Type: "smb", Root: "smb://host/media"}
+
+	countRows := func() (movies, versions int) {
+		t.Helper()
+		if err := database.QueryRow(`SELECT COUNT(*) FROM movies`).Scan(&movies); err != nil {
+			t.Fatalf("count movies: %v", err)
+		}
+		if err := database.QueryRow(`SELECT COUNT(*) FROM movie_versions`).Scan(&versions); err != nil {
+			t.Fatalf("count versions: %v", err)
+		}
+		return movies, versions
+	}
+
+	refused := []struct {
+		name string
+		path string
+	}{
+		{
+			name: "live blu-ray stream chunk",
+			path: "Филмови/Домаћи/Он – дракон/Он дракон/BDMV/STREAM/00001.m2ts",
+		},
+		{
+			name: "second chunk of the same disc",
+			path: "Филмови/Домаћи/Он – дракон/Он дракон/BDMV/STREAM/00002.m2ts",
+		},
+		{
+			name: "dvd vob chunk",
+			path: "Филмови/ДВД/Неки филм/VIDEO_TS/VTS_01_1.VOB",
+		},
+		{
+			name: "numeric title outside a disc tree",
+			path: "Филмови/Домаћи/00003.m2ts",
+		},
+		{
+			name: "unresolved title with no year",
+			path: "Филмови/Домаћи/gadkie lebedi 46 by bm11.avi",
+		},
+		{
+			name: "quote artifact with no year",
+			path: "Филмови/Домаћи/To Capture The Kingsglaive ''T.mkv",
+		},
+	}
+
+	for _, tc := range refused {
+		// A nil share is deliberate: a refused file must be rejected before any
+		// SMB read, so nothing may depend on the share here.
+		if err := s.processVideoFile(context.Background(), ep, nil, tc.path, 1<<30,
+			time.Now(), false); err != nil {
+			t.Fatalf("%s: processVideoFile(%q) error = %v, want nil (skip, not failure)", tc.name, tc.path, err)
+		}
+		if movies, versions := countRows(); movies != 0 || versions != 0 {
+			t.Fatalf("%s: after %q rows = %d movies / %d versions, want 0/0",
+				tc.name, tc.path, movies, versions)
+		}
+	}
+
+	discSkipped, unidentifiedSkipped := s.skipCounts()
+	if discSkipped != 3 {
+		t.Fatalf("disc-internal skips = %d, want 3", discSkipped)
+	}
+	if unidentifiedSkipped != 3 {
+		t.Fatalf("unidentified skips = %d, want 3", unidentifiedSkipped)
+	}
+
+	// A genuinely valid title and year must still become a catalogue row.
+	validPath := "Филмови/Silver Linings Playbook (2012)/Silver.Linings.Playbook.2012.1080p.BluRay.x264-GRP.mkv"
+	if err := s.processVideoFile(context.Background(), ep, nil, validPath, 1<<30, time.Now(), false); err != nil {
+		t.Fatalf("processVideoFile(%q) error = %v, want nil", validPath, err)
+	}
+
+	movies, versions := countRows()
+	if movies != 1 || versions != 1 {
+		t.Fatalf("rows after a valid file = %d movies / %d versions, want 1/1", movies, versions)
+	}
+
+	var title string
+	var year int
+	var status string
+	if err := database.QueryRow(`SELECT canonical_title, year FROM movies`).Scan(&title, &year); err != nil {
+		t.Fatalf("read movie: %v", err)
+	}
+	if title != "Silver Linings Playbook" || year != 2012 {
+		t.Fatalf("catalogued %q (%d), want \"Silver Linings Playbook\" (2012)", title, year)
+	}
+	if err := database.QueryRow(`SELECT processing_status FROM movie_versions`).Scan(&status); err != nil {
+		t.Fatalf("read version: %v", err)
+	}
+	if status != "complete" {
+		t.Fatalf("version processing_status = %q, want complete", status)
+	}
+
+	// The skips must not have been disturbed by the catalogued file.
+	if discSkipped, unidentifiedSkipped = s.skipCounts(); discSkipped != 3 || unidentifiedSkipped != 3 {
+		t.Fatalf("skip counts after a valid file = %d/%d, want 3/3", discSkipped, unidentifiedSkipped)
 	}
 }

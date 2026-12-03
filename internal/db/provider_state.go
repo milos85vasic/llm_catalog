@@ -2,9 +2,9 @@ package db
 
 import (
 	"database/sql"
-	"sync"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"

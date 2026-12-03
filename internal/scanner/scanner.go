@@ -23,6 +23,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/hirochachacha/go-smb2"
 	"llm-catalog/internal/smb"
@@ -55,6 +56,9 @@ type Scanner struct {
 	filesProcessed int
 	// filesMu guards filesProcessed.
 	filesMu sync.Mutex
+
+	// skips records files this run refused to catalogue, by reason.
+	skips skipLedger
 }
 
 // New creates a Scanner wired with all subsystem clients.
@@ -236,10 +240,13 @@ func (s *Scanner) Scan(rescanOnly bool) error {
 		slog.Error("scan error", "error", err)
 	}
 
+	discSkipped, unidentifiedSkipped := s.skipCounts()
 	if ctx.Err() != nil {
-		slog.Warn("scan interrupted", "processed", s.processedCount())
+		slog.Warn("scan interrupted", "processed", s.processedCount(),
+			"skipped_disc_internal", discSkipped, "skipped_unidentified", unidentifiedSkipped)
 	} else {
-		slog.Info("scan complete", "processed", s.processedCount())
+		slog.Info("scan complete", "processed", s.processedCount(),
+			"skipped_disc_internal", discSkipped, "skipped_unidentified", unidentifiedSkipped)
 	}
 	return firstErr
 }
@@ -523,8 +530,221 @@ func collectDivisionDirs(share *smb2.Share, startPath string, depth int) ([]stri
 	return dirs, nil
 }
 
+// skipKind names why a video file was refused a catalogue row.
+type skipKind string
+
+const (
+	// skipDiscInternal marks a file that is internal to a Blu-ray/DVD disc
+	// structure (BDMV/STREAM/*.m2ts, VIDEO_TS/*.VOB, ...). Those files are
+	// chunks and metadata of one feature, not films in their own right.
+	skipDiscInternal skipKind = "disc_internal"
+	// skipUnidentified marks a file whose identification is unusable: a numeric
+	// or empty title, or a year nothing could corroborate.
+	skipUnidentified skipKind = "unidentified"
+)
+
+// skipLedger counts refused files per reason and remembers which disc
+// directories have already been reported, so a Blu-ray tree with hundreds of
+// STREAM chunks logs its reason once per disc instead of once per chunk.
+type skipLedger struct {
+	mu       sync.Mutex
+	counts   map[skipKind]int
+	reported map[string]struct{}
+}
+
+// recordSkip counts one refused file and logs it once per disc directory.
+func (s *Scanner) recordSkip(kind skipKind, path, detail string) {
+	s.skips.mu.Lock()
+	if s.skips.counts == nil {
+		s.skips.counts = make(map[skipKind]int, 2)
+	}
+	s.skips.counts[kind]++
+	total := s.skips.counts[kind]
+
+	discDir := ""
+	firstInDiscDir := true
+	if kind == skipDiscInternal {
+		discDir, _ = discInternalRoot(path)
+		if s.skips.reported == nil {
+			s.skips.reported = make(map[string]struct{})
+		}
+		if _, seen := s.skips.reported[discDir]; seen {
+			firstInDiscDir = false
+		} else {
+			s.skips.reported[discDir] = struct{}{}
+		}
+	}
+	s.skips.mu.Unlock()
+
+	switch {
+	case kind == skipDiscInternal && firstInDiscDir:
+		slog.Info("skipping disc-internal stream", "path", path, "disc_dir", discDir,
+			"reason", string(kind), "skipped_so_far", total)
+	case kind == skipDiscInternal:
+		slog.Debug("skipping disc-internal stream", "path", path, "disc_dir", discDir,
+			"reason", string(kind), "skipped_so_far", total)
+	default:
+		slog.Warn("skipping unidentifiable video file", "path", path,
+			"reason", string(kind), "detail", detail, "skipped_so_far", total)
+	}
+}
+
+// skipCounts reports how many files this run refused, by reason.
+func (s *Scanner) skipCounts() (discInternal, unidentified int) {
+	s.skips.mu.Lock()
+	defer s.skips.mu.Unlock()
+	return s.skips.counts[skipDiscInternal], s.skips.counts[skipUnidentified]
+}
+
+// discStructureDirs are the directory names a Blu-ray or DVD rip uses for its
+// internal structure. A video file inside one of them is a chunk of the disc,
+// not a film.
+var discStructureDirs = map[string]struct{}{
+	"BDMV":        {},
+	"VIDEO_TS":    {},
+	"AUDIO_TS":    {},
+	"CERTIFICATE": {},
+	"HVDVD_TS":    {},
+}
+
+// discInternalRoot reports the disc-structure directory that contains path, and
+// whether the path is inside one at all.
+//
+// Only directory segments are inspected — never the file name or extension — so
+// a legitimate standalone rip (Some.Film.2020.m2ts outside a BDMV tree, or a
+// file whose *name* merely contains "bdmv") is still catalogued. The disc's own
+// folder remains a normal directory, which is why the disc root can still be
+// named as a film by the usual logic.
+func discInternalRoot(path string) (string, bool) {
+	segments := strings.Split(strings.ReplaceAll(path, "\\", "/"), "/")
+	// The final segment is the file name, so stop before it.
+	for i := 0; i < len(segments)-1; i++ {
+		if _, ok := discStructureDirs[strings.ToUpper(segments[i])]; ok {
+			return strings.Join(segments[:i+1], "/"), true
+		}
+	}
+	return "", false
+}
+
+// shouldSkipDiscInternal reports whether path is internal to a disc structure.
+func shouldSkipDiscInternal(path string) bool {
+	_, ok := discInternalRoot(path)
+	return ok
+}
+
+const (
+	// earliestFilmYear is the first year a motion picture could have been made;
+	// it anchors the plausible range so a stray number cannot become a year.
+	earliestFilmYear = 1888
+	// maxFilmYearAhead allows upcoming releases to keep a real year.
+	maxFilmYearAhead = 2
+	// minTitlePrintables is the shortest title that can identify a film.
+	minTitlePrintables = 2
+)
+
+// validFilmYear reports whether year is a plausible release year.
+func validFilmYear(year int, now time.Time) bool {
+	return year >= earliestFilmYear && year <= now.Year()+maxFilmYearAhead
+}
+
+// printableRuneCount counts printable characters, so a title of invisible or
+// control characters is treated as empty rather than as a title.
+func printableRuneCount(s string) int {
+	count := 0
+	for _, r := range s {
+		if unicode.IsPrint(r) {
+			count++
+		}
+	}
+	return count
+}
+
+// numericOnlyTitle reports whether a title carries no words at all: digits with
+// optional separators ("00001", "1917"). Disc chunk names and file names the
+// parser could not resolve look like this.
+func numericOnlyTitle(title string) bool {
+	sawDigit := false
+	for _, r := range title {
+		switch {
+		case unicode.IsDigit(r):
+			sawDigit = true
+		case unicode.IsSpace(r), r == '.', r == '-', r == '_', r == '\'', r == '"':
+			// Separators carry no title information.
+		default:
+			return false
+		}
+	}
+	return sawDigit
+}
+
+// usableSearchTitle reports whether a parsed title is worth a provider lookup.
+func usableSearchTitle(title string) bool {
+	trimmed := strings.TrimSpace(title)
+	if printableRuneCount(trimmed) < minTitlePrintables {
+		return false
+	}
+	return !numericOnlyTitle(trimmed)
+}
+
+// identificationProblem reports why an identification must not be written as a
+// catalogue row, or "" when it is good enough to store.
+//
+// A catalogue row claims that this file is a particular film. A numeric-only
+// title with year 0 (a disc chunk, or a file name the parser could not resolve)
+// makes that claim falsely, so skipping is preferred over storing a lie. A
+// numeric title with a plausible year is still allowed when a provider
+// identified the film, because "1917" is a real title.
+func identificationProblem(title string, year int, providerIdentified bool, now time.Time) string {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
+		return "title is empty"
+	}
+	if printableRuneCount(trimmed) < minTitlePrintables {
+		return fmt.Sprintf("title %q is shorter than %d printable characters", trimmed, minTitlePrintables)
+	}
+	if numericOnlyTitle(trimmed) && !providerIdentified {
+		return fmt.Sprintf("title %q is purely numeric and no provider identified the film", trimmed)
+	}
+	if year == 0 {
+		return "year is zero and no year could be resolved"
+	}
+	if !validFilmYear(year, now) && !providerIdentified {
+		return fmt.Sprintf("year %d is outside %d..%d and no provider identified the film",
+			year, earliestFilmYear, now.Year()+maxFilmYearAhead)
+	}
+	return ""
+}
+
+// parsedIdentificationProblem is the cheap half of the identification rule, run
+// on the filename alone before any SMB read, ffprobe run or provider lookup.
+//
+// It fires only when the parse offers no usable search key at all — neither a
+// title worth searching nor a plausible year — so a usable title is always
+// looked up, and a numeric title with a real year (1917 (2019)) is too.
+func parsedIdentificationProblem(title string, year int, now time.Time) string {
+	if usableSearchTitle(title) || validFilmYear(year, now) {
+		return ""
+	}
+	return fmt.Sprintf("filename %q yields neither a usable title nor a plausible year", strings.TrimSpace(title))
+}
+
 func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, share *smb2.Share, filePath string, fileSize int64, modTime time.Time, rescanOnly bool) error {
 	slog.Debug("processing video file", "path", filePath)
+
+	// Refuse files that cannot honestly be catalogued before paying for an SMB
+	// read, an ffprobe run and provider lookups. Disc internals are logged once
+	// per disc; unusable filenames are logged per file because there are few.
+	if discDir, ok := discInternalRoot(filePath); ok {
+		s.recordSkip(skipDiscInternal, filePath, "inside "+discDir)
+		return nil
+	}
+
+	// Deterministic detection: parse title from filename.
+	parsed := parser.ParseFilename(filepath.Base(filePath), filepath.Dir(filePath))
+	if problem := parsedIdentificationProblem(parsed.Title, parsed.Year, time.Now()); problem != "" {
+		s.recordSkip(skipUnidentified, filePath, problem)
+		return nil
+	}
 
 	// Compute fingerprint: path + size + mtime [+ hash unless fast_scan]
 	var fingerprint string
@@ -580,8 +800,8 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		slog.Warn("video analysis failed", "path", filePath, "error", analysisErr)
 	}
 
-	// Deterministic detection: parse title from filename
-	parsed := parser.ParseFilename(filepath.Base(filePath), filepath.Dir(filePath))
+	// Deterministic detection already parsed the filename above; the resolved
+	// identification starts there and is replaced if a richer source wins.
 	title, year, confidence := parsed.Title, parsed.Year, parsed.Confidence
 
 	threshold := s.cfg.Scanner.MetadataConfidenceThreshold
@@ -595,7 +815,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	if confidence >= threshold {
 		// Deterministic detection succeeded — enrich via TMDB/OMDB
 		parsed := &parser.ParsedFilename{Title: title, Year: year, Confidence: confidence}
-		movie, err = s.meta.Enrich(ctx, parsed, analysis)
+		movie, err = s.enrichMovie(ctx, parsed, analysis)
 		if err != nil {
 			slog.Warn("metadata enrichment failed for deterministic title", "title", title, "error", err)
 			movie = &metadata.Movie{CanonicalTitle: title, Year: year}
@@ -607,7 +827,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 			title, year, confidence = ocvTitle, ocvYear, ocvConf
 			slog.Debug("OpenCV cross-check identified movie", "path", filePath, "title", title, "year", year, "confidence", confidence)
 			parsed := &parser.ParsedFilename{Title: title, Year: year, Confidence: confidence}
-			movie, err = s.meta.Enrich(ctx, parsed, analysis)
+			movie, err = s.enrichMovie(ctx, parsed, analysis)
 			if err != nil {
 				slog.Warn("metadata enrichment failed for OpenCV title", "title", title, "error", err)
 				movie = &metadata.Movie{CanonicalTitle: title, Year: year}
@@ -615,7 +835,13 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		} else {
 			// Ambiguous — use LLM only (sequential, with fallback)
 			s.llmMu.Lock()
-			ident, identErr := s.llm.IdentifyMovie(fmt.Sprintf("Identify the movie from this filename: %s", filepath.Base(filePath)))
+			var ident *llm.IdentificationResult
+			var identErr error
+			if s.llm == nil {
+				identErr = errors.New("no LLM client configured")
+			} else {
+				ident, identErr = s.llm.IdentifyMovie(fmt.Sprintf("Identify the movie from this filename: %s", filepath.Base(filePath)))
+			}
 			s.llmMu.Unlock()
 			if identErr != nil {
 				slog.Warn("LLM identification failed", "path", filePath, "error", identErr)
@@ -623,7 +849,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 			} else {
 				usedLLM = true
 				parsed := &parser.ParsedFilename{Title: ident.Title, Year: ident.Year, Confidence: confidence}
-				movie, err = s.meta.Enrich(ctx, parsed, analysis)
+				movie, err = s.enrichMovie(ctx, parsed, analysis)
 				if err != nil {
 					slog.Warn("metadata enrichment failed for LLM title", "title", ident.Title, "error", err)
 					movie = &metadata.Movie{CanonicalTitle: ident.Title, Year: ident.Year}
@@ -634,6 +860,15 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 
 	if movie == nil {
 		movie = &metadata.Movie{CanonicalTitle: title, Year: year}
+	}
+
+	// Final gate: never write a catalogue row that is provably a lie. This runs
+	// after enrichment because a provider match is what turns a numeric or
+	// year-less filename into a genuine identification.
+	providerIdentified := movie.TMDBID > 0 || movie.IMDBID != "" || movie.TVDBID > 0
+	if problem := identificationProblem(movie.CanonicalTitle, movie.Year, providerIdentified, time.Now()); problem != "" {
+		s.recordSkip(skipUnidentified, filePath, problem)
+		return nil
 	}
 
 	// Phase 1 — short transaction: upsert the canonical movie so we have an ID.
@@ -683,6 +918,11 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		content string
 	}
 	for _, ext := range subtitleExts {
+		if share == nil {
+			// Without a share there are no sibling files to probe; the catalogue
+			// write itself does not depend on them.
+			break
+		}
 		subPath := filepath.Join(dirPath, baseName+ext)
 		exists, err := smb.FileExists(share, subPath)
 		if err != nil {
@@ -786,7 +1026,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	// Frames are extracted outside any transaction: ffmpeg reads the film through
 	// the loopback Range server, so nothing is downloaded or buffered in memory,
 	// and the SQLite write lock is not held during the extraction.
-	if s.cfg.Assets.GenerateVideoThumbnails {
+	if s.cfg.Assets.GenerateVideoThumbnails && share != nil {
 		mediaURL, stopMedia, serveErr := analyzer.ServeMedia(share, filePath, fileSize)
 		if serveErr != nil {
 			slog.Warn("expose video for frame extraction failed", "path", filePath, "error", serveErr)
@@ -891,11 +1131,24 @@ func guessFormatFromExt(ext string) string {
 	}
 }
 
+// enrichMovie resolves provider metadata for one identification. A scanner
+// built without an enricher behaves exactly like a failed enrichment, so every
+// caller falls back to the parsed identification instead of dereferencing nil.
+func (s *Scanner) enrichMovie(ctx context.Context, parsed *parser.ParsedFilename, analysis *analyzer.VideoAnalysis) (*metadata.Movie, error) {
+	if s.meta == nil {
+		return nil, errors.New("no metadata enricher configured")
+	}
+	return s.meta.Enrich(ctx, parsed, analysis)
+}
+
 func (s *Scanner) posterURL(posterPath string, size string) string {
 	return "https://image.tmdb.org/t/p/" + size + posterPath
 }
 
 func (s *Scanner) computeFingerprint(share *smb2.Share, filePath string, fileSize int64, modTime time.Time) (string, error) {
+	if share == nil {
+		return "", errors.New("no share to hash")
+	}
 	h := smb.SHA256()
 	hashStr, err := smb.HashFile(share, filePath, h)
 	if err != nil {

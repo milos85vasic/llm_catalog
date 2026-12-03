@@ -58,8 +58,8 @@ func main() {
 		v1group.GET("/provider-states", v1.HandleProviderStates(database))
 
 		// Cover artwork endpoints
-		v1group.GET("/covers/:movie_id", v1.HandleCover(database))
-		v1group.GET("/artwork/:movie_id/:type", v1.HandleArtwork(database))
+		v1group.GET("/covers/:movie_id", v1.HandleCover(database, cfg.Assets.Root))
+		v1group.GET("/artwork/:movie_id/:type", v1.HandleArtwork(database, cfg.Assets.Root))
 
 		// Individual movie re-processing endpoint
 		v1group.POST("/movies/:id/reprocess", v1.HandleReprocessMovie(database))

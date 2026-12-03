@@ -3,9 +3,13 @@ package v1
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -503,8 +507,35 @@ func HandleSearchMovies(database *sql.DB) gin.HandlerFunc {
 	}
 }
 
+// resolveLocalAsset validates a stored asset path before it is served.
+//
+// The value comes from the database, but it is not trusted: logo_path/clearart_path/
+// discart_path hold remote Fanart.tv URLs, and any absolute path that ended up in a
+// row used to be handed straight to c.File(), which is an arbitrary local file read.
+// Only a clean, absolute path that lives inside assetsRoot is served.
+func resolveLocalAsset(assetsRoot, stored string) (string, error) {
+	if stored == "" {
+		return "", fmt.Errorf("empty asset path")
+	}
+	if strings.Contains(stored, "://") {
+		return "", fmt.Errorf("asset is a remote URL, not a local file")
+	}
+	if !filepath.IsAbs(stored) || filepath.Clean(stored) != stored {
+		return "", fmt.Errorf("asset path is not a clean absolute path")
+	}
+	root := filepath.Clean(assetsRoot)
+	if root == "" || root == "." {
+		return "", fmt.Errorf("assets root is not configured")
+	}
+	rel, err := filepath.Rel(root, stored)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("asset path escapes the assets root")
+	}
+	return stored, nil
+}
+
 // HandleCover serves cover artwork for a movie.
-func HandleCover(database *sql.DB) gin.HandlerFunc {
+func HandleCover(database *sql.DB, assetsRoot string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		idStr := c.Param("movie_id")
 		id, err := strconv.ParseInt(idStr, 10, 64)
@@ -530,12 +561,21 @@ func HandleCover(database *sql.DB) gin.HandlerFunc {
 			return
 		}
 
-		c.File(coverPath)
+		localPath, rerr := resolveLocalAsset(assetsRoot, coverPath)
+		if rerr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "cover file is not available locally"})
+			return
+		}
+		if _, statErr := os.Stat(localPath); statErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "cover file is missing on disk"})
+			return
+		}
+		c.File(localPath)
 	}
 }
 
 // HandleArtwork serves artwork (logo, clearart, discart) for a movie.
-func HandleArtwork(database *sql.DB) gin.HandlerFunc {
+func HandleArtwork(database *sql.DB, assetsRoot string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		idStr := c.Param("movie_id")
 		id, err := strconv.ParseInt(idStr, 10, 64)
@@ -566,7 +606,18 @@ func HandleArtwork(database *sql.DB) gin.HandlerFunc {
 			return
 		}
 
-		c.File(path)
+		localPath, rerr := resolveLocalAsset(assetsRoot, path)
+		if rerr != nil {
+			// Fanart.tv artwork is stored as a remote URL, so there is usually no
+			// local file for this type; say so instead of serving the URL as a path.
+			c.JSON(http.StatusNotFound, gin.H{"error": "artwork file is not available locally"})
+			return
+		}
+		if _, statErr := os.Stat(localPath); statErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "artwork file is missing on disk"})
+			return
+		}
+		c.File(localPath)
 	}
 }
 

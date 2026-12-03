@@ -58,6 +58,34 @@ func newTestDB(t *testing.T) *sql.DB {
 
 // newTestRouter mirrors the route table registered in cmd/api-gin/main.go.
 // TestRouterMatchesMainWiring fails if these registrations drift from main.go.
+// testAssetsRoot is the directory the cover/artwork handlers validate against.
+// It is created once for the package and removed when the tests finish, so the
+// handlers get a real root without every helper needing a *testing.T.
+var testAssetsRoot string
+
+// uniqueAssetsSubdir returns a fresh directory inside testAssetsRoot, so tests
+// that need a servable asset stay within the root the handlers enforce.
+func uniqueAssetsSubdir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(testAssetsRoot, "case-")
+	if err != nil {
+		t.Fatalf("create assets subdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "catalog-test-assets-")
+	if err != nil {
+		panic("create test assets root: " + err.Error())
+	}
+	testAssetsRoot = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 func newTestRouter(database *sql.DB) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 
@@ -76,8 +104,8 @@ func newTestRouter(database *sql.DB) *gin.Engine {
 		v1group.GET("/search", v1.HandleSearchMovies(database))
 		v1group.GET("/stats", v1.HandleStats(database))
 		v1group.GET("/provider-states", v1.HandleProviderStates(database))
-		v1group.GET("/covers/:movie_id", v1.HandleCover(database))
-		v1group.GET("/artwork/:movie_id/:type", v1.HandleArtwork(database))
+		v1group.GET("/covers/:movie_id", v1.HandleCover(database, testAssetsRoot))
+		v1group.GET("/artwork/:movie_id/:type", v1.HandleArtwork(database, testAssetsRoot))
 		v1group.POST("/movies/:id/reprocess", v1.HandleReprocessMovie(database))
 	}
 	return router
@@ -233,8 +261,8 @@ func TestRouterMatchesMainWiring(t *testing.T) {
 		`GET("/search", v1.HandleSearchMovies(database))`,
 		`GET("/stats", v1.HandleStats(database))`,
 		`GET("/provider-states", v1.HandleProviderStates(database))`,
-		`GET("/covers/:movie_id", v1.HandleCover(database))`,
-		`GET("/artwork/:movie_id/:type", v1.HandleArtwork(database))`,
+		`GET("/covers/:movie_id", v1.HandleCover(database, cfg.Assets.Root))`,
+		`GET("/artwork/:movie_id/:type", v1.HandleArtwork(database, cfg.Assets.Root))`,
 		`POST("/movies/:id/reprocess", v1.HandleReprocessMovie(database))`,
 	}
 	for _, registration := range want {
@@ -1220,7 +1248,7 @@ func TestCover_ServesFileOnDisk(t *testing.T) {
 	database := newTestDB(t)
 	movieID, versionID := seedMovieWithVersion(t, database, "With Cover")
 
-	coverPath := filepath.Join(t.TempDir(), "cover.jpg")
+	coverPath := filepath.Join(uniqueAssetsSubdir(t), "cover.jpg")
 	coverBytes := []byte("\xff\xd8\xff\xe0 cover bytes")
 	if err := os.WriteFile(coverPath, coverBytes, 0o600); err != nil {
 		t.Fatalf("write cover: %v", err)
@@ -1301,7 +1329,7 @@ func TestArtwork_ServesLogoAndClearart(t *testing.T) {
 	database := newTestDB(t)
 	movieID := seedMovie(t, database, db.MovieRow{CanonicalTitle: "Artwork", Year: 2012})
 
-	dir := t.TempDir()
+	dir := uniqueAssetsSubdir(t)
 	logo := filepath.Join(dir, "logo.png")
 	clearart := filepath.Join(dir, "clearart.png")
 	for _, p := range []string{logo, clearart} {

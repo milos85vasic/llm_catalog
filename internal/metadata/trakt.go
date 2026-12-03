@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +60,15 @@ type TraktRating struct {
 	BasedOn int     `json:"based_on"`
 }
 
+// traktSearchResult is one entry of GET /search/{id_type}/{id}. Trakt wraps the
+// media object in a typed envelope; with extended=full the nested movie carries
+// the same fields as a /movies/{id} lookup.
+type traktSearchResult struct {
+	Type  string     `json:"type"`
+	Score int        `json:"score"`
+	Movie TraktMovie `json:"movie"`
+}
+
 // NewTraktClient creates a new Trakt client with API key rotation/fallback.
 func NewTraktClient(cfg config.Trakt) *TraktClient {
 	apiKeys := []string{cfg.ClientID}
@@ -68,9 +79,24 @@ func NewTraktClient(cfg config.Trakt) *TraktClient {
 	return &TraktClient{
 		apiKeys:     apiKeys,
 		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
-		baseURL:     cfg.BaseURL,
+		baseURL:     strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 		rateLimiter: newRateLimiter(float64(cfg.RateLimitPerSecond)),
 	}
+}
+
+// trimmedBaseURL is the configured base URL without a trailing slash, so paths
+// can be appended without producing a double slash.
+func (t *TraktClient) trimmedBaseURL() string {
+	return strings.TrimRight(t.baseURL, "/")
+}
+
+// addHeaders applies the two headers every Trakt API request requires:
+// trakt-api-key (the client id) and trakt-api-version: 2. The client secret is a
+// write-path credential and is never sent on reads.
+func (t *TraktClient) addHeaders(req *http.Request, apiKey string) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("trakt-api-key", apiKey)
+	req.Header.Set("trakt-api-version", "2")
 }
 
 func (t *TraktClient) nextAPIKey() string {
@@ -81,14 +107,21 @@ func (t *TraktClient) nextAPIKey() string {
 	return key
 }
 
-// GetMovie gets movie details by Trakt ID.
-func (t *TraktClient) GetMovie(ctx context.Context, traktID int) (*TraktMovie, error) {
+// GetMovie resolves movie details from a TMDB id.
+//
+// The enricher holds TMDB ids, and TMDB ids are NOT Trakt ids: /movies/{id} is
+// the Trakt id namespace, so handing it a TMDB id returns HTTP 404 for most
+// titles and — worse — a completely different movie for the minority whose
+// numbers happen to collide. GET /search/tmdb/{id}?type=movie is the documented
+// id-lookup endpoint; with extended=full it returns the complete movie record,
+// so one call replaces the wrong one.
+func (t *TraktClient) GetMovie(ctx context.Context, tmdbID int) (*TraktMovie, error) {
 	var lastErr error
 	numKeys := len(t.apiKeys)
 
 	for attempt := 0; attempt < numKeys; attempt++ {
 		key := t.nextAPIKey()
-		result, err := t.getMovieWithKey(ctx, key, traktID)
+		result, err := t.getMovieWithKey(ctx, key, tmdbID)
 		if err == nil {
 			return result, nil
 		}
@@ -103,19 +136,17 @@ func (t *TraktClient) GetMovie(ctx context.Context, traktID int) (*TraktMovie, e
 	return nil, fmt.Errorf("trakt get movie failed after %d key attempts: %w", numKeys, lastErr)
 }
 
-func (t *TraktClient) getMovieWithKey(ctx context.Context, apiKey string, traktID int) (*TraktMovie, error) {
+func (t *TraktClient) getMovieWithKey(ctx context.Context, apiKey string, tmdbID int) (*TraktMovie, error) {
 	t.rateLimiter.wait()
 
-	endpoint := fmt.Sprintf("%s/movies/%d", t.baseURL, traktID)
+	endpoint := fmt.Sprintf("%s/search/tmdb/%d?type=movie&extended=full", t.trimmedBaseURL(), tmdbID)
 
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create trakt request: %w", err)
 	}
 
-	req.Header.Add("Content-Type", "application/json")
-	req.Header.Add("trakt-api-key", apiKey)
-	req.Header.Add("trakt-api-version", "2")
+	t.addHeaders(req, apiKey)
 
 	resp, err := t.client.Do(req)
 	if err != nil {
@@ -127,11 +158,18 @@ func (t *TraktClient) getMovieWithKey(ctx context.Context, apiKey string, traktI
 		return nil, &providerStatusError{provider: "trakt", code: resp.StatusCode}
 	}
 
-	var result TraktMovie
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	var results []traktSearchResult
+	if err := json.NewDecoder(resp.Body).Decode(&results); err != nil {
 		return nil, fmt.Errorf("decode trakt: %w", err)
 	}
 
+	// Trakt answers an unknown id with 200 and an empty array: a healthy
+	// "no match", not a provider failure and not a key problem.
+	if len(results) == 0 {
+		return nil, nil
+	}
+
+	result := results[0].Movie
 	return &result, nil
 }
 
@@ -160,16 +198,14 @@ func (t *TraktClient) GetMovieBySlug(ctx context.Context, slug string) (*TraktMo
 func (t *TraktClient) getMovieBySlugWithKey(ctx context.Context, apiKey, slug string) (*TraktMovie, error) {
 	t.rateLimiter.wait()
 
-	endpoint := fmt.Sprintf("%s/movies/%s", t.baseURL, slug)
+	endpoint := fmt.Sprintf("%s/movies/%s?extended=full", t.trimmedBaseURL(), url.PathEscape(slug))
 
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create trakt request: %w", err)
 	}
 
-	req.Header.Add("Content-Type", "application/json")
-	req.Header.Add("trakt-api-key", apiKey)
-	req.Header.Add("trakt-api-version", "2")
+	t.addHeaders(req, apiKey)
 
 	resp, err := t.client.Do(req)
 	if err != nil {
@@ -200,8 +236,14 @@ func (m *TraktMovie) ToMovie() *Movie {
 		Runtime:        m.Runtime,
 		Language:       m.Language,
 		Genres:         m.Genres,
-		Rating:         fmt.Sprintf("%.1f", m.Rating),
 		ReleaseDate:    m.Released,
+	}
+
+	// Only set Rating when a rating exists: formatting an absent rating as "0.0"
+	// would let the enricher overwrite a real score from another provider.
+	if m.Rating > 0 {
+		movie.Rating = fmt.Sprintf("%.1f", m.Rating)
+		movie.ScoreIMDB = m.Rating
 	}
 
 	if m.IDs.TMDB > 0 {
