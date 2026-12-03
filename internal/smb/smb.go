@@ -101,11 +101,24 @@ func (c *Client) Mount(shareName string) (*smb2.Share, error) {
 }
 
 // ListDir lists entries in a directory on the share.
-func ListDir(share *smb2.Share, dirPath string) ([]Entry, error) {
-	cleanPath := strings.TrimPrefix(dirPath, "/")
-	if cleanPath == "" {
-		cleanPath = "."
+// NormalizePath converts a catalogue-relative path into the form expected by
+// go-smb2. Catalogue paths are stored with a leading slash ("/Филмови/..."),
+// but go-smb2 converts separators to backslashes and rejects a leading
+// separator, so it must be stripped before any share operation.
+func NormalizePath(p string) string {
+	if p == "" {
+		return "."
 	}
+	cleaned := strings.TrimPrefix(p, "/")
+	if cleaned == "" {
+		return "."
+	}
+	return cleaned
+}
+
+// ListDir lists a directory on the share.
+func ListDir(share *smb2.Share, dirPath string) ([]Entry, error) {
+	cleanPath := NormalizePath(dirPath)
 
 	f, err := share.Open(cleanPath)
 	if err != nil {
@@ -135,7 +148,7 @@ func ListDir(share *smb2.Share, dirPath string) ([]Entry, error) {
 
 // ReadFile reads a file from the share and returns its contents.
 func ReadFile(share *smb2.Share, filePath string) ([]byte, error) {
-	f, err := share.Open(filePath)
+	f, err := share.Open(NormalizePath(filePath))
 	if err != nil {
 		return nil, fmt.Errorf("open file %q: %w", filePath, err)
 	}
@@ -145,12 +158,15 @@ func ReadFile(share *smb2.Share, filePath string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read file %q: %w", filePath, err)
 	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("read file %q: file is empty", filePath)
+	}
 	return data, nil
 }
 
 // FileExists checks whether a file exists on the share.
 func FileExists(share *smb2.Share, filePath string) (bool, error) {
-	cleanPath := strings.TrimPrefix(filePath, "/")
+	cleanPath := NormalizePath(filePath)
 	f, err := share.Open(cleanPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -164,7 +180,7 @@ func FileExists(share *smb2.Share, filePath string) (bool, error) {
 
 // HashFile computes a SHA256 hash of a file on the share.
 func HashFile(share *smb2.Share, filePath string, h hash.Hash) (string, error) {
-	f, err := share.Open(filePath)
+	f, err := share.Open(NormalizePath(filePath))
 	if err != nil {
 		return "", fmt.Errorf("open file %q: %w", filePath, err)
 	}

@@ -36,7 +36,7 @@ This document records key architectural and implementation decisions made during
 
 ## 5. TMDB API Key & Read Access Token
 
-**Decision**: TMDB API Key: `38fcffcad4536d1975bcc7a1c09ac678`; Read Access Token: `eyJhbGciOiJIUzI1NiJ9...` (v2, not v1).
+**Decision**: TMDB API Key: `<REDACTED_TMDB_API_KEY>`; Read Access Token: `<REDACTED_TMDB_READ_TOKEN>` (v2, not v1).
 
 **Rationale**: TMDB is the primary (free) metadata provider. The read access token enables v4 API which has better rate limits and is the recommended modern auth method.
 
@@ -44,7 +44,7 @@ This document records key architectural and implementation decisions made during
 
 ## 6. OMDB Multi-Key Rotation
 
-**Decision**: OMDB API keys: `863e400a` and `5bf10049`. Rotation on 401/403/rate-limit responses.
+**Decision**: OMDB API keys: `<REDACTED_OMDB_KEY_1>` and `<REDACTED_OMDB_KEY_2>`. Rotation on 401/403/rate-limit responses.
 
 **Rationale**: OMDB has strict rate limits. Multi-key rotation prevents total provider failure when one key is exhausted.
 
@@ -52,7 +52,7 @@ This document records key architectural and implementation decisions made during
 
 ## 7. Trakt & Simkl Credentials
 
-**Decision**: Trakt Client ID: `KIXsCvEEDbvrb1EWWRLucvK1lIjxJ1yzz0B6ZR5CB9o`; Client Secret: `simkl_cs_nKHDfIC1zRZKWkTtMu9Z2P3CsKVO2NmVbm` (shared with Simkl).
+**Decision**: Trakt Client ID: `<REDACTED_TRAKT_CLIENT_ID>`; Client Secret: `<REDACTED_TRAKT_CLIENT_SECRET>` (shared with Simkl).
 
 **Rationale**: Trakt provides community ratings and social data; Simkl provides multi-media tracking. Shared secret simplifies credential management.
 
@@ -164,7 +164,7 @@ This document records key architectural and implementation decisions made during
 
 ## 21. SMB Credentials
 
-**Decision**: Credentials: `reader` / `WhiteSnake8587` (read only). Roots: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови` (Cyrillic).
+**Decision**: Credentials: `reader` / `<REDACTED_SMB_PASSWORD>` (read only). Roots: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови` (Cyrillic).
 
 **Rationale**: Read-only credentials prevent accidental modification of source media. Both SMB endpoints must be scanned.
 

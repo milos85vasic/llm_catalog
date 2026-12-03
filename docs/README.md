@@ -12,4 +12,4 @@ This directory contains all documentation, design specs, and operational materia
 
 All configuration files that contain secrets (`config.yaml`, `llm.yaml`) are **git-ignored**. Committed `.example` templates show the expected shape without credentials.
 
-Assets (`assets/covers`, `assets/thumbnails`, `assets/frames`) are **git-versioned**.
+Assets (`assets/covers`, `assets/thumbnails`, `assets/frames`) are **git-ignored** and regenerated locally. Only `assets/.gitkeep` is versioned, so the directory survives a clone. Committing downloaded or generated media is forbidden: the repository must stay free of obtained content and of anything specific to one operator's library.

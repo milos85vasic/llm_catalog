@@ -104,10 +104,12 @@ type ReleaseDate struct {
 	Note          string `json:"note"`
 }
 
-// Provider is a movie metadata source.
+// Provider is a movie metadata source that can be searched by title/year.
+// Providers that support a richer lookup (for example TMDB by numeric ID)
+// expose it on the concrete type instead. OMDB is search-only: it has no
+// TMDB-ID lookup endpoint, so it deliberately does not implement one.
 type Provider interface {
 	Search(title, year string) (*Movie, error)
-	Details(tmdbID int) (*Movie, error)
 	Name() string
 }
 
@@ -504,7 +506,6 @@ func (o *OMDB) Search(title, year string) (*Movie, error) {
 	return m, nil
 }
 
-func (o *OMDB) Details(tmdbID int) (*Movie, error) {
-	// OMDB doesn't use TMDB IDs; use Search with IMDB ID if available.
-	return nil, fmt.Errorf("omdb details not implemented via tmdb id")
-}
+// OMDB has no lookup-by-TMDB-ID endpoint. Callers needing OMDB details by
+// external identifier use Search with an IMDb ID (i=tt...), handled in
+// SearchByIMDBID.

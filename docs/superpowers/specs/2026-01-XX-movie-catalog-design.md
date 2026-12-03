@@ -2,7 +2,7 @@
 
 ## Intent & Why
 
-Build a robust, recursive movie catalogue for a private SMB movie library. The library may contain millions of titles across nested directories, with duplicates across paths. We need a SQLite catalogue with per-version instances, efficient change-based rescans, TMDB/OMDB enrichment, git-versioned thumbnails, and LLM-assisted detection only for ambiguous content. LLM usage must be sequential, configurable, and fall back across 3–5 providers sorted by quality.
+Build a robust, recursive movie catalogue for a private SMB movie library. The library may contain millions of titles across nested directories, with duplicates across paths. We need a SQLite catalogue with per-version instances, efficient change-based rescans, TMDB/OMDB enrichment, locally generated thumbnails, and LLM-assisted detection only for ambiguous content. LLM usage must be sequential, configurable, and fall back across 3–5 providers sorted by quality.
 
 ## Goals
 
@@ -33,7 +33,7 @@ Build a robust, recursive movie catalogue for a private SMB movie library. The l
 - Bash wrapper is the entry point.
 - SQLite for DB (single file, WAL mode).
 - LLM sequential (configurable concurrency).
-- Assets git-versioned; configs git-ignored with `.example` templates.
+- Assets and configs both git-ignored; `.example` templates are versioned.
 - One or more endpoints merged into single catalogue.
 
 ## Approaches Considered
@@ -73,7 +73,7 @@ Only when filename + OpenCV cannot deterministically identify a movie. Sequentia
 
 ## Assets
 
-Low/high thumbnails + frames under `assets/`. Git-versioned. Referenced from `movie_versions`.
+Low/high thumbnails + frames under `assets/`. Git-ignored and regenerated locally. Referenced from `movie_versions`.
 
 ## Remote URL
 

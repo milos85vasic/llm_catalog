@@ -3,8 +3,8 @@ package db
 import (
 	"database/sql"
 	"fmt"
-	"time"
 	"log/slog"
+	"time"
 )
 
 // MovieRow represents a canonical movie.
@@ -192,6 +192,57 @@ func InsertVersionTx(tx *sql.Tx, v VersionRow) (int64, error) {
 		return 0, fmt.Errorf("last insert id: %w", err)
 	}
 	return id, nil
+}
+
+// VideoStreamRow represents one audio/video/subtitle/data stream of a version.
+type VideoStreamRow struct {
+	VersionID       int64
+	StreamIndex     int
+	StreamType      string
+	CodecName       string
+	CodecLongName   string
+	Profile         string
+	Level           string
+	Width           int
+	Height          int
+	Bitrate         int64
+	Framerate       float64
+	Channels        int
+	ChannelLayout   string
+	SampleRate      int
+	Language        string
+	Title           string
+	DefaultTrack    bool
+	ForcedTrack     bool
+	HearingImpaired bool
+	PixFmt          string
+	ColorSpace      string
+	ColorPrimaries  string
+	ColorTransfer   string
+	HDRType         string
+	DurationSeconds float64
+	Tags            string
+}
+
+// InsertVideoStreamTx inserts a single stream row within an existing transaction.
+func InsertVideoStreamTx(tx *sql.Tx, s VideoStreamRow) error {
+	ts := now()
+	_, err := tx.Exec(
+		`INSERT INTO video_streams (version_id, stream_index, stream_type, codec_name, codec_long_name,
+			profile, level, width, height, bitrate, framerate, channels, channel_layout, sample_rate,
+			language, title, default_track, forced_track, hearing_impaired, pix_fmt, color_space,
+			color_primaries, color_transfer, hdr_type, duration_seconds, tags, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.VersionID, s.StreamIndex, s.StreamType, s.CodecName, s.CodecLongName,
+		s.Profile, s.Level, s.Width, s.Height, s.Bitrate, s.Framerate, s.Channels, s.ChannelLayout,
+		s.SampleRate, s.Language, s.Title, s.DefaultTrack, s.ForcedTrack, s.HearingImpaired,
+		s.PixFmt, s.ColorSpace, s.ColorPrimaries, s.ColorTransfer, s.HDRType, s.DurationSeconds,
+		s.Tags, ts,
+	)
+	if err != nil {
+		return fmt.Errorf("insert video stream %d: %w", s.StreamIndex, err)
+	}
+	return nil
 }
 
 // InsertSubtitleTx inserts a subtitle row within an existing transaction and returns the new subtitle ID.

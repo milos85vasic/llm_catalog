@@ -60,10 +60,10 @@ This design addresses ALL failures with a complete pipeline redesign.
 ## Constraints
 
 - **Root paths**: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови` (Cyrillic)
-- **Credentials**: `reader` / `WhiteSnake8587` (read-only)
+- **Credentials**: `reader` / `<REDACTED_SMB_PASSWORD>` (read-only)
 - **All Go code**, bash wrapper `catalog-scan`
 - **SQLite** with WAL mode, single writer
-- **Git-versioned assets** under `assets/`
+- **Locally generated assets** under `assets/` (git-ignored, never committed)
 - **Configs git-ignored** with `.example` templates
 - **SMB via go-smb2**, parallel workers, root division
 - **LLM sequential only**, quality-sorted fallback chain

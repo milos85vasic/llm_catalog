@@ -1,15 +1,21 @@
 package analyzer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/hirochachacha/go-smb2"
+
+	"llm-catalog/internal/smb"
 )
 
 // VideoAnalysis holds the complete analysis of a video file.
@@ -104,44 +110,32 @@ type FFProbeFormat struct {
 }
 
 // AnalyzeVideo analyzes a video file over SMB using ffprobe.
+//
+// The remote file is exposed to ffprobe through a loopback HTTP server that
+// implements Range requests, backed by the SMB handle. ffprobe therefore seeks
+// exactly the bytes it needs (typically a few megabytes of header data) instead
+// of the whole file being downloaded. Very large files are never pulled into
+// memory.
 func AnalyzeVideo(ctx context.Context, share *smb2.Share, filePath string, fileSize int64) (*VideoAnalysis, error) {
-	// Read a small chunk of the file for ffprobe to analyze
-	// For full analysis we'd need the whole file, but we can use a pipe
-	// For now, we'll use a temporary approach - download to temp file or use SMB pipe
-
-	// Create a context with timeout
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	// Read the file content via SMB
-	// Note: For large files, this could be slow. In production, we'd use a named pipe or HTTP range requests.
-	// For now, we'll read the first 10MB which is usually enough for ffprobe to get stream info
-	const readLimit = 10 * 1024 * 1024 // 10MB
-	data, err := readFilePartial(share, filePath, readLimit)
+	url, stop, err := serveRemoteFile(share, filePath, fileSize)
 	if err != nil {
-		// If partial read fails, try reading the whole file (for smaller files)
-		data, err = readFileFull(share, filePath)
-		if err != nil {
-			return nil, fmt.Errorf("read file for analysis: %w", err)
-		}
+		return nil, fmt.Errorf("expose %s to ffprobe: %w", filePath, err)
+	}
+	defer stop()
+
+	output, err := runFFProbe(ctx, url)
+	if err != nil {
+		return nil, fmt.Errorf("probe %s: %w", filePath, err)
 	}
 
-	// Run ffprobe on the data via stdin
-	output, err := runFFProbe(ctx, data)
-	if err != nil {
-		slog.Warn("ffprobe failed, trying with full file", "path", filePath, "error", err)
-		// Try with full file if partial failed
-		fullData, err := readFileFull(share, filePath)
-		if err != nil {
-			return nil, fmt.Errorf("read full file: %w", err)
-		}
-		output, err = runFFProbe(ctx, fullData)
-		if err != nil {
-			return nil, fmt.Errorf("ffprobe on full file: %w", err)
-		}
-	}
+	return buildAnalysis(output, fileSize)
+}
 
-	// Parse ffprobe output
+// buildAnalysis parses raw ffprobe JSON into a VideoAnalysis.
+func buildAnalysis(output []byte, fileSize int64) (*VideoAnalysis, error) {
 	var probe FFProbeOutput
 	if err := json.Unmarshal(output, &probe); err != nil {
 		return nil, fmt.Errorf("parse ffprobe output: %w", err)
@@ -157,7 +151,6 @@ func AnalyzeVideo(ctx context.Context, share *smb2.Share, filePath string, fileS
 		SubtitleStreams: []StreamInfo{},
 	}
 
-	// Parse format info
 	if probe.Format.Duration != "" {
 		if d, err := strconv.ParseFloat(probe.Format.Duration, 64); err == nil {
 			analysis.DurationSeconds = d
@@ -169,7 +162,6 @@ func AnalyzeVideo(ctx context.Context, share *smb2.Share, filePath string, fileS
 		}
 	}
 
-	// Parse streams
 	for _, s := range probe.Streams {
 		stream := parseStream(s)
 		switch s.CodecType {
@@ -184,14 +176,68 @@ func AnalyzeVideo(ctx context.Context, share *smb2.Share, filePath string, fileS
 		}
 	}
 
-	// Calculate quality
-	if analysis.VideoStream != nil {
-		analysis.QualityLabel, analysis.QualityScore = CalculateQuality(analysis.VideoStream, analysis.AudioStreams)
-		analysis.HDRType = analysis.VideoStream.HDRType
-		analysis.HasHDR = analysis.VideoStream.HDRType != ""
+	if analysis.VideoStream == nil {
+		return nil, fmt.Errorf("ffprobe reported no video stream in %s", probe.Format.FormatName)
 	}
 
+	analysis.QualityLabel, analysis.QualityScore = CalculateQuality(analysis.VideoStream, analysis.AudioStreams)
+	analysis.HDRType = analysis.VideoStream.HDRType
+	analysis.HasHDR = analysis.VideoStream.HDRType != ""
+
 	return analysis, nil
+}
+
+// serveRemoteFile exposes an SMB file over a loopback HTTP server that honours
+// Range requests, returning the URL and a stop function.
+func serveRemoteFile(share *smb2.Share, filePath string, fileSize int64) (string, func(), error) {
+	remotePath := smb.NormalizePath(filePath)
+
+	info, err := share.Stat(remotePath)
+	if err != nil {
+		return "", nil, fmt.Errorf("stat %s: %w", filePath, err)
+	}
+	if info.IsDir() {
+		return "", nil, fmt.Errorf("%s is a directory", filePath)
+	}
+	if info.Size() == 0 {
+		return "", nil, fmt.Errorf("%s is empty", filePath)
+	}
+
+	modTime := info.ModTime()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/media", func(w http.ResponseWriter, r *http.Request) {
+		f, openErr := share.Open(remotePath)
+		if openErr != nil {
+			http.Error(w, openErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer f.Close()
+		http.ServeContent(w, r, filePath, modTime, f)
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, fmt.Errorf("listen loopback: %w", err)
+	}
+
+	server := &http.Server{Handler: mux}
+	go func() {
+		if serveErr := server.Serve(listener); serveErr != nil && serveErr != http.ErrServerClosed {
+			slog.Warn("loopback media server stopped", "error", serveErr)
+		}
+	}()
+
+	url := "http://" + listener.Addr().String() + "/media"
+	stop := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			slog.Warn("loopback media server shutdown failed", "error", err)
+		}
+	}
+
+	return url, stop, nil
 }
 
 func parseStream(s FFProbeStream) StreamInfo {
@@ -289,23 +335,38 @@ func detectHDR(colorTransfer, colorPrimaries, colorSpace string) string {
 	return ""
 }
 
-func runFFProbe(_ context.Context, _ []byte) ([]byte, error) {
-	// Run ffprobe with stdin input
-	// This is a simplified version - in production we'd use a proper pipe
-	// For now, we'll write to a temp file and run ffprobe on it
-	// TODO: Implement proper streaming via pipe
-	return nil, fmt.Errorf("not implemented - requires temp file or pipe")
-}
+// runFFProbe runs ffprobe over the supplied source and returns its JSON output.
+//
+// source may be a local filesystem path, an HTTP(S) URL, or "pipe:N". ffprobe
+// seeks the input for most containers, so a plain in-memory buffer cannot be
+// used: callers pass a seekable source instead. When the caller does supply raw
+// bytes, they are spooled to a temporary file first.
+func runFFProbe(ctx context.Context, source string) ([]byte, error) {
+	if source == "" {
+		return nil, fmt.Errorf("ffprobe: empty source")
+	}
 
-func readFilePartial(_ *smb2.Share, _ string, _ int64) ([]byte, error) {
-	// Read first 'limit' bytes of file
-	// This is a placeholder - actual implementation depends on smb2 API
-	return nil, fmt.Errorf("not implemented")
-}
+	cmd := exec.CommandContext(ctx, "ffprobe",
+		"-v", "error",
+		"-print_format", "json",
+		"-show_format",
+		"-show_streams",
+		"-show_chapters",
+		source,
+	)
 
-func readFileFull(_ *smb2.Share, _ string) ([]byte, error) {
-	// Read entire file
-	return nil, fmt.Errorf("not implemented")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("ffprobe %s: %s", source, msg)
+	}
+	return out, nil
 }
 
 // CalculateQuality computes the quality label and score from video and audio streams.

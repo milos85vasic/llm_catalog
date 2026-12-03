@@ -1,6 +1,6 @@
 # LLM Movie Catalog Utility
 
-A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans SMB movie libraries, detects movies, enriches metadata via TMDB/OMDB/Fanart.tv/Watchmode/Trakt/Simkl, generates git-versioned covers and thumbnails, and persists to SQLite. LLM is used only for ambiguous content via a sequential, fallback-capable provider chain.
+A Phase 1 movie cataloguing utility written entirely in Go, with a thin bash wrapper (`catalog-scan`). Recursively scans SMB movie libraries, detects movies, enriches metadata via TMDB/OMDB/Fanart.tv/Watchmode/Trakt/Simkl, generates locally rendered covers and thumbnails, and persists to SQLite. LLM is used only for ambiguous content via a sequential, fallback-capable provider chain.
 
 ## Architecture
 
@@ -17,7 +17,7 @@ llm_catalog/
 ├── cmd/api-gin/main.go   # Gin Gonic HTTP/3 REST API server
 ├── bin/catalog           # Built binary (git-ignored)
 ├── bin/api               # Built API binary (git-ignored)
-├── assets/               # Covers, thumbnails, frames (git-versioned)
+├── assets/               # Covers, thumbnails, frames (git-ignored, regenerated locally)
 │   ├── covers/
 │   ├── thumbnails/
 │   └── frames/
@@ -54,7 +54,7 @@ llm_catalog/
 | Constraint | Implementation |
 |---|---|
 | SMB roots | `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови` |
-| Credentials | `reader` / `WhiteSnake8587` (read-only) |
+| Credentials | `reader` / `<REDACTED_SMB_PASSWORD>` (read-only) |
 | All Go + bash wrapper | `cmd/catalog/main.go` + `catalog-scan` |
 | SQLite, create-if-missing | `internal/db/schema.go` `Open()` + `Migrate()` |
 | Rescan only new/changed | Fingerprint = path + size + mtime + SHA256 hash |
@@ -65,7 +65,7 @@ llm_catalog/
 | OpenCV deterministic cross-check | ffprobe metadata probe before LLM |
 | TMDB primary, OMDB fallback | `internal/metadata` `Enricher` chain |
 | Additional providers: Fanart.tv, Watchmode, Trakt, Simkl | Artwork, streaming availability, social metadata |
-| Assets under `assets/`, git-versioned | `internal/assets` Manager, not in `.gitignore` |
+| Assets under `assets/`, **never** git-versioned | `.gitignore` covers `assets/*` (keeps `assets/.gitkeep`); `internal/assets` regenerates them |
 | Configs git-ignored + `.example` templates | `.gitignore` ignores `config.yaml`, `llm.yaml` |
 | Parallel root division | Worker pool + semaphore per division dir |
 | Transaction atomicity | Single SQLite tx for movie+version+subtitles+assets |
@@ -93,7 +93,7 @@ A full live scan was run against both SMB endpoints with an empty database:
 
 ### Enrichment Chain Status
 - **TMDB**: Primary provider, working
-- **OMDB**: Working (keys: `863e400a`, `5bf10049`)
+- **OMDB**: Working (keys: `<REDACTED_OMDB_KEY_1>`, `<REDACTED_OMDB_KEY_2>`)
 - **Fanart.tv**: Not tested (API key needed)
 - **Watchmode**: Not tested (API key needed)
 - **Trakt.tv**: Configured with API keys, integrated into enrichment chain

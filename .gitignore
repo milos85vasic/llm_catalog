@@ -1,30 +1,81 @@
-# Compiled Go binaries
-catalog
-catalog-scan
-fcm
+# ---------------------------------------------------------------------------
+# Compiled Go binaries (build output — never commit)
+# NOTE: catalog-scan is a hand-written bash wrapper (source), NOT a build
+# artifact — it is intentionally versioned.
+# ---------------------------------------------------------------------------
+/catalog
+/api
+/api-gin
+bin/
+dist/
+build/
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
 
-# Build output
-bin/
-dist/
-build/
+# LLM dispatcher helper script (locally specific, may embed keys)
+/fcm
 
-# Local configuration files (contain credentials — DO NOT COMMIT)
-config.yaml
-config.yml
-config.json
-llm.yaml
-llm.yml
-llm.json
+# ---------------------------------------------------------------------------
+# Local configuration files (contain real credentials — DO NOT COMMIT)
+# Committed templates: config.yaml.example, llm.yaml.example
+# ---------------------------------------------------------------------------
+/config.yaml
+/config.yml
+/config.json
+/llm.yaml
+/llm.yml
+/llm.json
 *.local.yaml
 *.local.yml
 *.local.json
 .env
 .env.*
+
+# Secrets / keys
+*.pem
+*.key
+
+# ---------------------------------------------------------------------------
+# Generated / downloaded binary assets (covers, thumbnails, frames)
+# The directory itself is preserved via assets/.gitkeep
+# ---------------------------------------------------------------------------
+assets/*
+!assets/.gitkeep
+
+# ---------------------------------------------------------------------------
+# Local data: SQLite catalogue DB and its WAL/SHM companions
+# ---------------------------------------------------------------------------
+/data/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.bak
+
+# ---------------------------------------------------------------------------
+# Logs
+# ---------------------------------------------------------------------------
+*.log
+logs/
+
+# ---------------------------------------------------------------------------
+# Temporary / scratch
+# ---------------------------------------------------------------------------
+tmp/
+tmp_*/
+temp/
+*.tmp
+
+# Test run output
+test_results.txt
+
+# Test coverage
+coverage.out
+coverage.html
 
 # Go module cache
 vendor/
@@ -36,24 +87,6 @@ vendor/
 *.swo
 *~
 .DS_Store
-
-# Test coverage
-coverage.out
-coverage.html
-
-# Logs
-*.log
-logs/
-
-# SQLite databases
-*.sqlite
-*.sqlite3
-*.db
-
-# Temporary files
-tmp/
-temp/
-*.tmp
 
 # macOS
 ._*

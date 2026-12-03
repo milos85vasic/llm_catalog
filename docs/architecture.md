@@ -128,7 +128,7 @@ When invoked, LLM requests go through the provider chain in order, sequentially,
 
 ## Assets
 
-Generated covers, thumbnails, and frames are stored under `assets/` and git-versioned. Each `movie_versions` row references its asset paths.
+Generated covers, thumbnails, and frames are stored under `assets/` and are **git-ignored**; they are re-creatable from provider metadata plus the source media. Each `movie_versions` row references its asset paths.
 
 ## Endpoints & Remote URLs
 

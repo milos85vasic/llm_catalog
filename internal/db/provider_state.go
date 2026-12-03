@@ -11,25 +11,25 @@ import (
 
 // ProviderState represents the operational state of a movie provider.
 type ProviderState struct {
-	ProviderName        string     `json:"provider_name"`
-	State               string     `json:"state"` // healthy, cooling_down, testing, auth_failed
-	CooldownUntil       time.Time  `json:"cooldown_until"`
-	ConsecutiveFailures int        `json:"consecutive_failures"`
-	LastErrorCode       *int       `json:"last_error_code,omitempty"`
-	LastErrorMessage    string     `json:"last_error_message,omitempty"`
-	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
-	LastFailureAt       *time.Time `json:"last_failure_at,omitempty"`
-	AdminNotifiedAt     *time.Time `json:"admin_notified_at,omitempty"`
-	RetryCount          int        `json:"retry_count"`
-	TotalRequests       int        `json:"total_requests"`
-	TotalTokens         int        `json:"total_tokens"`
-	TotalPromptTokens   int        `json:"total_prompt_tokens"`
-	TotalCompletionTokens int      `json:"total_completion_tokens"`
-	TotalFailures       int        `json:"total_failures"`
-	TotalAuthFailures   int        `json:"total_auth_failures"`
-	TotalRateLimits     int        `json:"total_rate_limits"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	ProviderName          string     `json:"provider_name"`
+	State                 string     `json:"state"` // healthy, cooling_down, testing, auth_failed
+	CooldownUntil         time.Time  `json:"cooldown_until"`
+	ConsecutiveFailures   int        `json:"consecutive_failures"`
+	LastErrorCode         *int       `json:"last_error_code,omitempty"`
+	LastErrorMessage      string     `json:"last_error_message,omitempty"`
+	LastSuccessAt         *time.Time `json:"last_success_at,omitempty"`
+	LastFailureAt         *time.Time `json:"last_failure_at,omitempty"`
+	AdminNotifiedAt       *time.Time `json:"admin_notified_at,omitempty"`
+	RetryCount            int        `json:"retry_count"`
+	TotalRequests         int        `json:"total_requests"`
+	TotalTokens           int        `json:"total_tokens"`
+	TotalPromptTokens     int        `json:"total_prompt_tokens"`
+	TotalCompletionTokens int        `json:"total_completion_tokens"`
+	TotalFailures         int        `json:"total_failures"`
+	TotalAuthFailures     int        `json:"total_auth_failures"`
+	TotalRateLimits       int        `json:"total_rate_limits"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
 }
 
 // ProviderEvent represents an audit log entry for provider state changes.
@@ -66,13 +66,13 @@ const (
 
 // ProviderEventType constants.
 const (
-	EventStateTransition    = "state_transition"
-	EventCooldownStart      = "cooldown_start"
-	EventCooldownEnd        = "cooldown_end"
-	EventTestCall           = "test_call"
-	EventTestSuccess        = "test_success"
-	EventTestFailure        = "test_failure"
-	EventAdminNotified      = "admin_notified"
+	EventStateTransition = "state_transition"
+	EventCooldownStart   = "cooldown_start"
+	EventCooldownEnd     = "cooldown_end"
+	EventTestCall        = "test_call"
+	EventTestSuccess     = "test_success"
+	EventTestFailure     = "test_failure"
+	EventAdminNotified   = "admin_notified"
 )
 
 // MaxCooldownSeconds is the maximum cooldown cap (5 minutes).

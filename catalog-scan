@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+#
+# catalog-scan — Bash wrapper around the Go movie-catalog utility.
+#
+# Usage:
+#   ./catalog-scan scan              # Scan endpoints and populate DB
+#   ./catalog-scan rescan            # Efficient rescan (new/changed only)
+#   ./catalog-scan reset-db          # Delete DB and start over
+#   ./catalog-scan status            # Show catalogue summary
+#   ./catalog-scan --help            # Show help
+#
+# All arguments after the command are forwarded to the Go binary.
+
+set -euo pipefail
+
+# Resolve the directory of this script
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BINARY="${SCRIPT_DIR}/catalog"
+
+# Build the binary if it doesn't exist
+if [[ ! -x "${BINARY}" ]]; then
+  echo "==> Building Go binary..."
+  (cd "${SCRIPT_DIR}" && go build -o catalog ./cmd/catalog)
+fi
+
+CMD="${1:-help}"
+shift || true
+
+case "${CMD}" in
+  scan)
+    echo "==> Scanning endpoints for movies..."
+    "${BINARY}" scan "$@"
+    ;;
+  rescan)
+    echo "==> Rescanning endpoints (new/changed titles only)..."
+    "${BINARY}" rescan "$@"
+    ;;
+  reset-db)
+    echo "==> Resetting database..."
+    "${BINARY}" reset-db "$@"
+    ;;
+  status)
+    "${BINARY}" status "$@"
+    ;;
+  version)
+    "${BINARY}" version "$@"
+    ;;
+  help|--help|-h|"")
+    echo "Movie Catalog Utility — bash wrapper"
+    echo ""
+    echo "Usage: ./catalog-scan <command> [args]"
+    echo ""
+    echo "Commands:"
+    echo "  scan        Scan endpoints and populate the catalogue database"
+    echo "  rescan      Efficient rescan — process only new/changed titles"
+    echo "  reset-db    Delete the database and start over with an empty catalogue"
+    echo "  status      Show catalogue summary (movies, versions, endpoints)"
+    echo "  version     Show binary version"
+    echo "  help        Show this help message"
+    echo ""
+    echo "All arguments after the command are forwarded to the Go binary."
+    ;;
+  *)
+    echo "Unknown command: ${CMD}" >&2
+    echo "Run './catalog-scan help' for usage." >&2
+    exit 1
+    ;;
+esac

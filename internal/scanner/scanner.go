@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/hirochachacha/go-smb2"
 	"llm-catalog/internal/smb"
 
+	"llm-catalog/internal/analyzer"
 	"llm-catalog/internal/assets"
 	"llm-catalog/internal/config"
 	"llm-catalog/internal/db"
@@ -367,10 +369,17 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		slog.Debug("fingerprint exists but processing incomplete, re-processing", "path", filePath, "status", processingStatus)
 	}
 
+	// Deterministic video analysis via ffprobe over the SMB handle. This yields
+	// the stream/quality metadata stored on the version row and in video_streams,
+	// and gives the LLM fallback real stream context.
+	analysis, analysisErr := analyzer.AnalyzeVideo(ctx, share, filePath, fileSize)
+	if analysisErr != nil {
+		slog.Warn("video analysis failed", "path", filePath, "error", analysisErr)
+	}
+
 	// Deterministic detection: parse title from filename
 	parsed := parser.ParseFilename(filepath.Base(filePath), filepath.Dir(filePath))
 	title, year, confidence := parsed.Title, parsed.Year, parsed.Confidence
-	fmt.Fprintf(os.Stderr, "DEBUG processVideoFile: file=%s title=%s year=%d confidence=%f\n", filePath, title, year, confidence)
 
 	threshold := s.cfg.Scanner.MetadataConfidenceThreshold
 	if threshold <= 0 {
@@ -383,7 +392,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 	if confidence >= threshold {
 		// Deterministic detection succeeded — enrich via TMDB/OMDB
 		parsed := &parser.ParsedFilename{Title: title, Year: year, Confidence: confidence}
-		movie, err = s.meta.Enrich(ctx, parsed, nil)
+		movie, err = s.meta.Enrich(ctx, parsed, analysis)
 		if err != nil {
 			slog.Warn("metadata enrichment failed for deterministic title", "title", title, "error", err)
 			movie = &metadata.Movie{CanonicalTitle: title, Year: year}
@@ -395,25 +404,23 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 			title, year, confidence = ocvTitle, ocvYear, ocvConf
 			slog.Debug("OpenCV cross-check identified movie", "path", filePath, "title", title, "year", year, "confidence", confidence)
 			parsed := &parser.ParsedFilename{Title: title, Year: year, Confidence: confidence}
-			movie, err = s.meta.Enrich(ctx, parsed, nil)
+			movie, err = s.meta.Enrich(ctx, parsed, analysis)
 			if err != nil {
 				slog.Warn("metadata enrichment failed for OpenCV title", "title", title, "error", err)
 				movie = &metadata.Movie{CanonicalTitle: title, Year: year}
 			}
 		} else {
 			// Ambiguous — use LLM only (sequential, with fallback)
-			fmt.Fprintf(os.Stderr, "DEBUG LLM: calling IdentifyMovie for %s\n", filepath.Base(filePath))
 			s.llmMu.Lock()
 			ident, identErr := s.llm.IdentifyMovie(fmt.Sprintf("Identify the movie from this filename: %s", filepath.Base(filePath)))
 			s.llmMu.Unlock()
-			fmt.Fprintf(os.Stderr, "DEBUG LLM: IdentifyMovie done err=%v\n", identErr)
 			if identErr != nil {
 				slog.Warn("LLM identification failed", "path", filePath, "error", identErr)
 				movie = &metadata.Movie{CanonicalTitle: title, Year: year}
 			} else {
 				usedLLM = true
 				parsed := &parser.ParsedFilename{Title: ident.Title, Year: ident.Year, Confidence: confidence}
-				movie, err = s.meta.Enrich(ctx, parsed, nil)
+				movie, err = s.meta.Enrich(ctx, parsed, analysis)
 				if err != nil {
 					slog.Warn("metadata enrichment failed for LLM title", "title", ident.Title, "error", err)
 					movie = &metadata.Movie{CanonicalTitle: ident.Title, Year: ident.Year}
@@ -573,9 +580,47 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		Fingerprint:       fingerprint,
 		ProcessingStatus:  "complete",
 	}
+
+	// Merge deterministic ffprobe analysis into the version row.
+	if analysis != nil {
+		versionRow.QualityLabel = analysis.QualityLabel
+		versionRow.QualityScore = analysis.QualityScore
+		versionRow.ContainerFormat = analysis.ContainerFormat
+		versionRow.OverallBitrate = analysis.OverallBitrate
+		versionRow.DurationSeconds = analysis.DurationSeconds
+		versionRow.VideoHDR = analysis.HDRType
+		versionRow.AnalysisVersion = 1
+		versionRow.AnalyzedAt = analysis.AnalyzedAt
+
+		if analysis.VideoStream != nil {
+			vs := analysis.VideoStream
+			versionRow.VideoCodec = vs.CodecName
+			versionRow.VideoProfile = vs.Profile
+			versionRow.VideoBitrate = vs.Bitrate
+			versionRow.VideoFramerate = vs.Framerate
+			versionRow.VideoResolution = fmt.Sprintf("%dx%d", vs.Width, vs.Height)
+			versionRow.VideoColorspace = vs.ColorSpace
+			versionRow.VideoChroma = vs.PixFmt
+		}
+
+		if tracks := audioTracksJSON(analysis.AudioStreams); tracks != "" {
+			versionRow.AudioTracks = tracks
+		}
+		if tracks := subtitleTracksJSON(analysis.SubtitleStreams); tracks != "" {
+			versionRow.SubtitleTracks = tracks
+		}
+	}
+
 	versionID, err := db.InsertVersionTx(tx, versionRow)
 	if err != nil {
 		return fmt.Errorf("insert version tx: %w", err)
+	}
+
+	// Persist every stream of this version for per-track querying.
+	if analysis != nil {
+		if err := insertStreamsTx(tx, versionID, analysis); err != nil {
+			slog.Warn("video stream insert failed", "path", filePath, "error", err)
+		}
 	}
 
 	// Insert subtitle rows linking to version and movie
@@ -682,6 +727,160 @@ func (s *Scanner) downloadToTemp(share *smb2.Share, filePath string) (string, er
 }
 
 // detectFromFilename removed — replaced by parser.ParseFilename which strips quality/release-group metadata.
+
+// audioTracksJSON serialises audio stream descriptions for the version row.
+func audioTracksJSON(streams []analyzer.StreamInfo) string {
+	if len(streams) == 0 {
+		return ""
+	}
+
+	type track struct {
+		Index         int     `json:"index"`
+		Codec         string  `json:"codec"`
+		Channels      int     `json:"channels"`
+		ChannelLayout string  `json:"channel_layout,omitempty"`
+		SampleRate    int     `json:"sample_rate,omitempty"`
+		Bitrate       int64   `json:"bitrate,omitempty"`
+		Framerate     float64 `json:"framerate,omitempty"`
+		Language      string  `json:"language"`
+		Title         string  `json:"title,omitempty"`
+		Default       bool    `json:"default"`
+		Forced        bool    `json:"forced"`
+		DurationSecs  float64 `json:"duration_seconds,omitempty"`
+	}
+
+	tracks := make([]track, 0, len(streams))
+	for _, s := range streams {
+		lang := s.Language
+		if lang == "" {
+			lang = "und"
+		}
+		tracks = append(tracks, track{
+			Index:         s.Index,
+			Codec:         s.CodecName,
+			Channels:      s.Channels,
+			ChannelLayout: s.ChannelLayout,
+			SampleRate:    s.SampleRate,
+			Bitrate:       s.Bitrate,
+			Framerate:     s.Framerate,
+			Language:      lang,
+			Title:         s.Title,
+			Default:       s.DefaultTrack,
+			Forced:        s.ForcedTrack,
+			DurationSecs:  s.DurationSeconds,
+		})
+	}
+
+	encoded, err := json.Marshal(tracks)
+	if err != nil {
+		slog.Warn("marshal audio tracks failed", "error", err)
+		return ""
+	}
+	return string(encoded)
+}
+
+// subtitleTracksJSON serialises embedded subtitle stream descriptions.
+func subtitleTracksJSON(streams []analyzer.StreamInfo) string {
+	if len(streams) == 0 {
+		return ""
+	}
+
+	type track struct {
+		Index    int    `json:"index"`
+		Codec    string `json:"codec"`
+		Language string `json:"language"`
+		Title    string `json:"title,omitempty"`
+		Default  bool   `json:"default"`
+		Forced   bool   `json:"forced"`
+	}
+
+	tracks := make([]track, 0, len(streams))
+	for _, s := range streams {
+		lang := s.Language
+		if lang == "" {
+			lang = "und"
+		}
+		tracks = append(tracks, track{
+			Index:    s.Index,
+			Codec:    s.CodecName,
+			Language: lang,
+			Title:    s.Title,
+			Default:  s.DefaultTrack,
+			Forced:   s.ForcedTrack,
+		})
+	}
+
+	encoded, err := json.Marshal(tracks)
+	if err != nil {
+		slog.Warn("marshal subtitle tracks failed", "error", err)
+		return ""
+	}
+	return string(encoded)
+}
+
+// insertStreamsTx persists every stream of an analysed version.
+func insertStreamsTx(tx *sql.Tx, versionID int64, analysis *analyzer.VideoAnalysis) error {
+	rows := make([]db.VideoStreamRow, 0,
+		1+len(analysis.AudioStreams)+len(analysis.SubtitleStreams))
+
+	appendStream := func(s analyzer.StreamInfo, streamType string) {
+		lang := s.Language
+		if lang == "" {
+			lang = "und"
+		}
+		tags := ""
+		if len(s.Tags) > 0 {
+			if encoded, err := json.Marshal(s.Tags); err == nil {
+				tags = string(encoded)
+			}
+		}
+		rows = append(rows, db.VideoStreamRow{
+			VersionID:       versionID,
+			StreamIndex:     s.Index,
+			StreamType:      streamType,
+			CodecName:       s.CodecName,
+			CodecLongName:   s.CodecLongName,
+			Profile:         s.Profile,
+			Level:           s.Level,
+			Width:           s.Width,
+			Height:          s.Height,
+			Bitrate:         s.Bitrate,
+			Framerate:       s.Framerate,
+			Channels:        s.Channels,
+			ChannelLayout:   s.ChannelLayout,
+			SampleRate:      s.SampleRate,
+			Language:        lang,
+			Title:           s.Title,
+			DefaultTrack:    s.DefaultTrack,
+			ForcedTrack:     s.ForcedTrack,
+			HearingImpaired: s.HearingImpaired,
+			PixFmt:          s.PixFmt,
+			ColorSpace:      s.ColorSpace,
+			ColorPrimaries:  s.ColorPrimaries,
+			ColorTransfer:   s.ColorTransfer,
+			HDRType:         s.HDRType,
+			DurationSeconds: s.DurationSeconds,
+			Tags:            tags,
+		})
+	}
+
+	if analysis.VideoStream != nil {
+		appendStream(*analysis.VideoStream, "video")
+	}
+	for _, s := range analysis.AudioStreams {
+		appendStream(s, "audio")
+	}
+	for _, s := range analysis.SubtitleStreams {
+		appendStream(s, "subtitle")
+	}
+
+	for _, row := range rows {
+		if err := db.InsertVideoStreamTx(tx, row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func parseYear(s string) int {
 	var y int

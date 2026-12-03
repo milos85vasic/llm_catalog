@@ -19,7 +19,7 @@ One or more endpoints to scan. All are merged into a single consistent catalogue
 | type | string | Protocol: `smv` (SMB), `ftp`, `nfs`, `https`, `webdav` |
 | root | string | Root path/URL to scan recursively |
 | username | string | Auth username (SMB: `reader`) |
-| password | string | Auth password (SMB: `WhiteSnake8587`) |
+| password | string | Auth password (set in local `config.yaml` — never commit it) |
 | domain / workgroup | string | SMB domain/workgroup |
 | port | int | SMB port (default 445) |
 | timeout_seconds | int | Operation timeout |

@@ -45,7 +45,7 @@ database:
   max_idle_connections: 1
 
 # ---------------------------------------------------------------------------
-# Assets (covers, thumbnails, frames). These ARE git-versioned.
+# Assets (covers, thumbnails, frames). Git-ignored — regenerated locally.
 # ---------------------------------------------------------------------------
 assets:
   root: "./assets"

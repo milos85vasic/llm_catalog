@@ -39,12 +39,12 @@ type ProviderConfig struct {
 // Pointer fields distinguish "not set in YAML" (nil → apply default)
 // from "explicitly set to zero" (0 → respect the zero value).
 type ExecutionConfig struct {
-	Sequential                bool   `yaml:"sequential"`
-	MaxConcurrent             int    `yaml:"max_concurrent"`
-	TimeoutSeconds            *int   `yaml:"timeout_seconds"`
-	MaxRetries                *int   `yaml:"max_retries"`
-	FallbackBelowQualityScore int    `yaml:"fallback_below_quality_score"`
-	OnlyOnAmbiguous           bool   `yaml:"only_on_ambiguous"`
+	Sequential                bool `yaml:"sequential"`
+	MaxConcurrent             int  `yaml:"max_concurrent"`
+	TimeoutSeconds            *int `yaml:"timeout_seconds"`
+	MaxRetries                *int `yaml:"max_retries"`
+	FallbackBelowQualityScore int  `yaml:"fallback_below_quality_score"`
+	OnlyOnAmbiguous           bool `yaml:"only_on_ambiguous"`
 }
 
 // LoadLLMConfig reads llm.yaml.
@@ -102,18 +102,18 @@ func (c *LLMConfig) EnabledProviders() []ProviderConfig {
 
 // Client makes LLM calls sequentially through the provider chain.
 type Client struct {
-	cfg    *LLMConfig
-	mu     sync.Mutex // guards sequential execution
-	http   *http.Client
-	psm    *db.ProviderStateManager
+	cfg  *LLMConfig
+	mu   sync.Mutex // guards sequential execution
+	http *http.Client
+	psm  *db.ProviderStateManager
 }
 
 // NewClient creates an LLM client.
 func NewClient(cfg *LLMConfig, psm *db.ProviderStateManager) *Client {
 	return &Client{
-		cfg:    cfg,
-		http:   &http.Client{Timeout: time.Duration(*cfg.Execution.TimeoutSeconds) * time.Second},
-		psm:    psm,
+		cfg:  cfg,
+		http: &http.Client{Timeout: time.Duration(*cfg.Execution.TimeoutSeconds) * time.Second},
+		psm:  psm,
 	}
 }
 
@@ -127,13 +127,13 @@ const (
 
 // ProviderEventType constants.
 const (
-	EventStateTransition    = db.EventStateTransition
-	EventCooldownStart      = db.EventCooldownStart
-	EventCooldownEnd        = db.EventCooldownEnd
-	EventTestCall           = db.EventTestCall
-	EventTestSuccess        = db.EventTestSuccess
-	EventTestFailure        = db.EventTestFailure
-	EventAdminNotified      = db.EventAdminNotified
+	EventStateTransition = db.EventStateTransition
+	EventCooldownStart   = db.EventCooldownStart
+	EventCooldownEnd     = db.EventCooldownEnd
+	EventTestCall        = db.EventTestCall
+	EventTestSuccess     = db.EventTestSuccess
+	EventTestFailure     = db.EventTestFailure
+	EventAdminNotified   = db.EventAdminNotified
 )
 
 // MaxCooldownSeconds is the maximum cooldown cap (5 minutes).

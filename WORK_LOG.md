@@ -36,7 +36,7 @@
 
 ### Credentials
 - SMB roots: smb://synology4.local/data18/Филмови + smb://synology2.local/data/Филмови
-- SMB creds: reader / WhiteSnake8587 (read only)
+- SMB creds: reader / <REDACTED_SMB_PASSWORD> (read only)
 
 ### Status
 - Live scan complete: 847 movies initially, now 872 after rescan picked up more
@@ -59,7 +59,7 @@
 - Parser fixes: GOPI/SAHI release groups, context-aware digit restoration
 - SQLite 'cast' reserved word quoted in queries
 - NULL handling for analyzed_at in API responses
-- OMDB API keys added (863e400a, 5bf10049)
+- OMDB API keys added (<REDACTED_OMDB_KEY_1>, <REDACTED_OMDB_KEY_2>)
 
 ### In Progress
 - Rescan running (PID 478048 was killed, need to restart)
@@ -67,4 +67,4 @@
 
 ### Credentials
 - SMB roots: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови`
-- SMB creds: `reader` / `WhiteSnake8587` (read only)
+- SMB creds: `reader` / `<REDACTED_SMB_PASSWORD>` (read only)
