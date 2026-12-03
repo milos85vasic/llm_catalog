@@ -463,24 +463,8 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		}
 	}
 
-	if s.cfg.Assets.GenerateVideoThumbnails {
-		// ffmpeg reads the film through the loopback Range server, so frames are
-		// extracted without downloading the file or buffering it in memory. This
-		// is why no size guard is needed here any more.
-		mediaURL, stopMedia, serveErr := analyzer.ServeMedia(share, filePath, fileSize)
-		if serveErr != nil {
-			slog.Warn("expose video for frame extraction failed", "path", filePath, "error", serveErr)
-		} else {
-			framePaths, err = s.ast.GenerateFrames(int(movieID), mediaURL)
-			stopMedia()
-			if err != nil {
-				slog.Warn("frame generation failed", "path", filePath, "error", err)
-			}
-		}
-	}
-
 	// Track subtitles for this version
-	subtitleLangs := ""
+	var subtitleLangs strings.Builder
 	subtitleExts := s.cfg.Scanner.SubtitleExtensions
 	if len(subtitleExts) == 0 {
 		subtitleExts = []string{".srt", ".sub", ".vtt", ".ass", ".ssa"}
@@ -504,10 +488,10 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		if exists {
 			subtitlePaths = append(subtitlePaths, subPath)
 			lang := guessLanguageFromExt(ext)
-			if subtitleLangs != "" {
-				subtitleLangs += ","
+			if subtitleLangs.Len() > 0 {
+				subtitleLangs.WriteString(",")
 			}
-			subtitleLangs += lang
+			subtitleLangs.WriteString(lang)
 			// Read subtitle text for storage
 			subContent, err := smb.ReadFile(share, subPath)
 			if err != nil {
@@ -537,7 +521,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		FilePath:          filePath,
 		RemoteURL:         ep.Root + filePath,
 		Quality:           detectQuality(filepath.Base(filePath)),
-		SubtitleLanguages: subtitleLangs,
+		SubtitleLanguages: subtitleLangs.String(),
 		CoverPath:         coverPath,
 		ThumbnailLowPath:  thumbLow,
 		ThumbnailHighPath: thumbHigh,
@@ -576,12 +560,39 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		}
 	}
 
-	// Phase 3 — short transaction: version row, streams, assets, subtitles, scan state.
+	// Phase 2 — short transaction: create the version so we have a version ID.
+	// Frames must be keyed by version, not by movie: two releases of the same film
+	// are separate versions and must not share a frames directory.
+	var versionID int64
 	if err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
-		versionID, err := db.InsertVersionTx(tx, versionRow)
+		id, err := db.InsertVersionTx(tx, versionRow)
 		if err != nil {
 			return fmt.Errorf("insert version: %w", err)
 		}
+		versionID = id
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	// Frames are extracted outside any transaction: ffmpeg reads the film through
+	// the loopback Range server, so nothing is downloaded or buffered in memory,
+	// and the SQLite write lock is not held during the extraction.
+	if s.cfg.Assets.GenerateVideoThumbnails {
+		mediaURL, stopMedia, serveErr := analyzer.ServeMedia(share, filePath, fileSize)
+		if serveErr != nil {
+			slog.Warn("expose video for frame extraction failed", "path", filePath, "error", serveErr)
+		} else {
+			framePaths, err = s.ast.GenerateFrames(int(versionID), mediaURL)
+			stopMedia()
+			if err != nil {
+				slog.Warn("frame generation failed", "path", filePath, "error", err)
+			}
+		}
+	}
+
+	// Phase 3 — short transaction: streams, assets, subtitles, scan state.
+	if err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
 
 		// Persist every stream of this version for per-track querying.
 		if analysis != nil {
@@ -883,6 +894,22 @@ func insertAssetsTx(tx *sql.Tx, versionID int64, coverPath, thumbLow, thumbHigh 
 // describeAsset measures a generated asset on disk: pixel dimensions (when the
 // file is a decodable image), byte size, and SHA256 of its contents.
 func describeAsset(path string) (width, height, size int, sha256Hex string, err error) {
+	// Defence in depth: asset paths are built by the asset manager, never from
+	// user input, but a malformed path must not be able to reach outside the
+	// assets tree. Reject anything that is not already clean and absolute.
+	if path == "" {
+		return 0, 0, 0, "", fmt.Errorf("empty asset path")
+	}
+	if !filepath.IsAbs(path) {
+		return 0, 0, 0, "", fmt.Errorf("asset path %q is not absolute", path)
+	}
+	if cleaned := filepath.Clean(path); cleaned != path {
+		return 0, 0, 0, "", fmt.Errorf("asset path %q is not clean", path)
+	}
+	if strings.Contains(path, "..") {
+		return 0, 0, 0, "", fmt.Errorf("asset path %q escapes its root", path)
+	}
+
 	info, err := os.Stat(path)
 	if err != nil {
 		return 0, 0, 0, "", fmt.Errorf("stat: %w", err)

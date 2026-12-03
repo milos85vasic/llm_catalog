@@ -350,8 +350,16 @@ func InsertSubtitle(database *sql.DB, versionID, movieID int64, language, path, 
 // it makes every asset insert fail with a constraint error.
 func InsertAssetTx(tx *sql.Tx, versionID int64, typ, filePath string, width, height, fileSize int, sha256Hex string) error {
 	_, err := tx.Exec(
+		// Idempotent: the unique index on (version_id, path) means a re-processed
+		// version refreshes metadata instead of accumulating duplicate rows.
 		`INSERT INTO assets (version_id, type, path, width, height, file_size, sha256, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(version_id, path) DO UPDATE SET
+			type = excluded.type,
+			width = excluded.width,
+			height = excluded.height,
+			file_size = excluded.file_size,
+			sha256 = excluded.sha256`,
 		versionID, typ, filePath, width, height, fileSize, sha256Hex, now(),
 	)
 	if err != nil {
@@ -655,9 +663,49 @@ func Open(dbPath string) (*sql.DB, error) {
 }
 
 // Migrate runs the full schema DDL against the database.
+//
+// The unique index on assets(version_id, path) is created here rather than in the
+// Schema constant because databases written by older builds can already contain
+// duplicate rows; those are collapsed first, otherwise the index creation fails
+// and the whole migration aborts.
 func Migrate(database *sql.DB) error {
 	if _, err := database.Exec(Schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
+	}
+
+	if err := dedupeAssets(database); err != nil {
+		return err
+	}
+
+	if _, err := database.Exec(
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_version_path ON assets(version_id, path)`,
+	); err != nil {
+		return fmt.Errorf("create unique assets index: %w", err)
+	}
+
+	return nil
+}
+
+// dedupeAssets collapses duplicate (version_id, path) asset rows, keeping the
+// most recently created row for each pair.
+func dedupeAssets(database *sql.DB) error {
+	var exists int
+	if err := database.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='assets'`,
+	).Scan(&exists); err != nil {
+		return fmt.Errorf("check assets table: %w", err)
+	}
+	if exists == 0 {
+		return nil
+	}
+
+	_, err := database.Exec(`
+		DELETE FROM assets
+		WHERE id NOT IN (
+			SELECT MAX(id) FROM assets GROUP BY version_id, path
+		)`)
+	if err != nil {
+		return fmt.Errorf("dedupe assets: %w", err)
 	}
 	return nil
 }
