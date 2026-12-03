@@ -540,6 +540,40 @@ func IncrementTotalVersions(database *sql.DB, movieID int64) error {
 	return nil
 }
 
+// RefreshTotalVersionsTx recomputes movies.total_versions from the version table.
+//
+// A counter incremented on every upsert drifts as soon as a file is re-processed,
+// so the authoritative count is always derived from movie_versions.
+func RefreshTotalVersionsTx(tx *sql.Tx, movieID int64) error {
+	_, err := tx.Exec(
+		`UPDATE movies SET total_versions = (SELECT COUNT(*) FROM movie_versions WHERE movie_id = ?), updated_at = ?
+		 WHERE id = ?`,
+		movieID, now(), movieID,
+	)
+	if err != nil {
+		return fmt.Errorf("refresh total_versions for movie %d: %w", movieID, err)
+	}
+	return nil
+}
+
+// UpdateMovieLocalArtworkTx stores the paths of locally generated artwork for a movie.
+func UpdateMovieLocalArtworkTx(tx *sql.Tx, movieID int64, poster, backdrop, logo, clearart, discart string) error {
+	_, err := tx.Exec(
+		`UPDATE movies SET local_poster_path = COALESCE(NULLIF(?, ''), local_poster_path),
+			local_backdrop_path = COALESCE(NULLIF(?, ''), local_backdrop_path),
+			local_logo_path = COALESCE(NULLIF(?, ''), local_logo_path),
+			local_clearart_path = COALESCE(NULLIF(?, ''), local_clearart_path),
+			local_discart_path = COALESCE(NULLIF(?, ''), local_discart_path),
+			updated_at = ?
+		 WHERE id = ?`,
+		poster, backdrop, logo, clearart, discart, now(), movieID,
+	)
+	if err != nil {
+		return fmt.Errorf("update local artwork for movie %d: %w", movieID, err)
+	}
+	return nil
+}
+
 // now returns the current UTC time formatted for SQLite storage.
 func now() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05Z")

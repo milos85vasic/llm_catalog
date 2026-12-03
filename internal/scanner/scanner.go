@@ -423,31 +423,14 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		movie = &metadata.Movie{CanonicalTitle: title, Year: year}
 	}
 
-	// Atomic transaction: upsert movie + insert version together
-	s.dbMu.Lock()
-	defer s.dbMu.Unlock()
-
-	tx, err := s.database.BeginTx(ctx, nil)
+	// Phase 1 — short transaction: upsert the canonical movie so we have an ID.
+	// Asset generation must NOT run inside this transaction: holding the SQLite
+	// write lock across cover downloads and ffmpeg starves provider-health
+	// writers and produced SQLITE_BUSY warnings.
+	movieRow := movieRowFromMovie(movie)
+	movieID, err := s.upsertMovie(ctx, movieRow)
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	// Upsert canonical movie within transaction
-	movieRow := db.MovieRow{
-		CanonicalTitle:      movie.CanonicalTitle,
-		Year:                movie.Year,
-		TMDBID:              movie.TMDBID,
-		IMDBID:              movie.IMDBID,
-		Plot:                movie.Plot,
-		Language:            movie.Language,
-		Actors:              movie.Actors,
-		ScoreIMDB:           movie.ScoreIMDB,
-		ScoreRottenTomatoes: movie.ScoreRottenTomatoes,
-	}
-	movieID, err := db.UpsertMovieTx(tx, movieRow)
-	if err != nil {
-		return fmt.Errorf("upsert movie tx: %w", err)
+		return fmt.Errorf("upsert movie: %w", err)
 	}
 
 	// Generate assets (cover from poster, thumbnails, frames)
@@ -584,48 +567,55 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		}
 	}
 
-	versionID, err := db.InsertVersionTx(tx, versionRow)
-	if err != nil {
-		return fmt.Errorf("insert version tx: %w", err)
-	}
-
-	// Persist every stream of this version for per-track querying.
-	if analysis != nil {
-		if err := insertStreamsTx(tx, versionID, analysis); err != nil {
-			slog.Warn("video stream insert failed", "path", filePath, "error", err)
-		}
-	}
-
-	// Record generated assets against the version they belong to.
-	if err := insertAssetsTx(tx, versionID, coverPath, thumbLow, thumbHigh, framePaths); err != nil {
-		slog.Warn("asset tracking failed", "path", filePath, "error", err)
-	}
-
-	// Insert subtitle rows linking to version and movie
-	for _, sub := range pendingSubtitles {
-		subID, err := db.InsertSubtitleTx(tx, versionID, movieID, sub.lang, sub.path, sub.format)
+	// Phase 3 — short transaction: version row, streams, assets, subtitles, scan state.
+	if err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		versionID, err := db.InsertVersionTx(tx, versionRow)
 		if err != nil {
-			slog.Warn("subtitle insert failed", "path", sub.path, "error", err)
-			continue
+			return fmt.Errorf("insert version: %w", err)
 		}
-		// Record many-to-many match between this subtitle and this version
-		if err := db.InsertSubtitleVersionMatchTx(tx, subID, versionID, 1.0, "filename_match"); err != nil {
-			slog.Warn("subtitle version match insert failed", "path", sub.path, "error", err)
+
+		// Persist every stream of this version for per-track querying.
+		if analysis != nil {
+			if err := insertStreamsTx(tx, versionID, analysis); err != nil {
+				slog.Warn("video stream insert failed", "path", filePath, "error", err)
+			}
 		}
-	}
 
-	// Record scan state
-	if err := db.UpsertScanStateTx(tx, dirPath, filePath, fingerprint); err != nil {
-		return fmt.Errorf("upsert scan state tx: %w", err)
-	}
+		// Record generated assets against the version they belong to.
+		if err := insertAssetsTx(tx, versionID, coverPath, thumbLow, thumbHigh, framePaths); err != nil {
+			slog.Warn("asset tracking failed", "path", filePath, "error", err)
+		}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
-	}
+		// Insert subtitle rows linking to version and movie.
+		for _, sub := range pendingSubtitles {
+			subID, err := db.InsertSubtitleTx(tx, versionID, movieID, sub.lang, sub.path, sub.format)
+			if err != nil {
+				slog.Warn("subtitle insert failed", "path", sub.path, "error", err)
+				continue
+			}
+			if err := db.InsertSubtitleVersionMatchTx(tx, subID, versionID, 1.0, "filename_match"); err != nil {
+				slog.Warn("subtitle version match insert failed", "path", sub.path, "error", err)
+			}
+		}
 
-	// Write asset files to disk outside transaction (idempotent)
-	if coverPath != "" {
-		// cover already downloaded by DownloadCover above
+		// Record scan state so the next rescan can skip this file.
+		if err := db.UpsertScanStateTx(tx, dirPath, filePath, fingerprint); err != nil {
+			return fmt.Errorf("upsert scan state: %w", err)
+		}
+
+		// Local artwork lives on the movie row; the paths only exist now.
+		if err := db.UpdateMovieLocalArtworkTx(tx, movieID, coverPath, "", "", "", ""); err != nil {
+			slog.Warn("local artwork update failed", "path", filePath, "error", err)
+		}
+
+		// total_versions is derived, never incremented, so rescans cannot drift.
+		if err := db.RefreshTotalVersionsTx(tx, movieID); err != nil {
+			return fmt.Errorf("refresh total_versions: %w", err)
+		}
+
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	_ = usedLLM // reserved for future telemetry
@@ -684,6 +674,163 @@ func (s *Scanner) computeFingerprint(share *smb2.Share, filePath string, fileSiz
 }
 
 // detectFromFilename removed — replaced by parser.ParseFilename which strips quality/release-group metadata.
+
+// movieRowFromMovie maps every field the enricher produced onto the DB row.
+//
+// Previously only nine fields were copied, so poster paths, genres, cast, crew,
+// keywords, tagline, runtime, certification, release dates and watch providers
+// were silently dropped even though enrichment had resolved them.
+func movieRowFromMovie(movie *metadata.Movie) db.MovieRow {
+	status := movie.EnrichmentStatus
+	if status == "" {
+		if movie.TMDBID > 0 {
+			status = "complete"
+		} else {
+			status = "partial"
+		}
+	}
+
+	enrichedAt := movie.LastEnrichedAt
+	if enrichedAt == "" {
+		enrichedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+
+	version := movie.EnrichmentVersion
+	if version <= 0 {
+		version = 1
+	}
+
+	row := db.MovieRow{
+		CanonicalTitle:      movie.CanonicalTitle,
+		OriginalTitle:       movie.OriginalTitle,
+		AlternativeTitles:   encodeJSON(movie.AlternativeTitles),
+		Year:                movie.Year,
+		TMDBID:              movie.TMDBID,
+		IMDBID:              movie.IMDBID,
+		TVDBID:              movie.TVDBID,
+		Plot:                movie.Plot,
+		Tagline:             movie.Tagline,
+		Language:            movie.Language,
+		OriginCountry:       encodeJSON(movie.OriginCountry),
+		Genres:              encodeJSON(movie.Genres),
+		Keywords:            encodeJSON(movie.Keywords),
+		Cast:                encodeJSON(movie.Cast),
+		Crew:                encodeJSON(movie.Crew),
+		Actors:              movie.Actors,
+		ScoreIMDB:           movie.ScoreIMDB,
+		ScoreRottenTomatoes: movie.ScoreRottenTomatoes,
+		ScoreMetacritic:     movie.ScoreMetacritic,
+		ScoreTMDb:           movie.ScoreTMDb,
+		Runtime:             movie.Runtime,
+		Certification:       movie.Rating,
+		ReleaseDates:        encodeJSON(movie.ReleaseDates),
+		WatchProviders:      encodeJSON(movie.WatchProviders),
+		PosterPath:          movie.PosterPath,
+		BackdropPath:        movie.BackdropPath,
+		LogoPath:            movie.LogoPath,
+		ClearartPath:        movie.ClearartPath,
+		DiscartPath:         movie.DiscartPath,
+		EnrichmentStatus:    status,
+		EnrichmentVersion:   version,
+		LastEnrichedAt:      enrichedAt,
+		EnrichmentSources:   encodeJSON(movie.EnrichmentSources),
+		SubtitleLanguages:   encodeJSON(movie.SubtitleLanguages),
+		Quality:             movie.Quality,
+	}
+
+	// Certifications are keyed by country; keep the raw map for API consumers.
+	if len(movie.Certifications) > 0 && row.Certification == "" {
+		for _, country := range []string{"US", "GB", "RS", "DE", "FR"} {
+			if cert, ok := movie.Certifications[country]; ok && cert != "" {
+				row.Certification = cert
+				break
+			}
+		}
+	}
+
+	return row
+}
+
+// encodeJSON marshals a value for a JSON-typed column, returning "" for empty
+// input so the column stays NULL rather than holding "null".
+func encodeJSON(v any) string {
+	switch value := v.(type) {
+	case nil:
+		return ""
+	case []string:
+		if len(value) == 0 {
+			return ""
+		}
+	case map[string][]string:
+		if len(value) == 0 {
+			return ""
+		}
+	case []metadata.CastMember:
+		if len(value) == 0 {
+			return ""
+		}
+	case []metadata.CrewMember:
+		if len(value) == 0 {
+			return ""
+		}
+	case []metadata.ReleaseDate:
+		if len(value) == 0 {
+			return ""
+		}
+	}
+
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		slog.Warn("encode JSON column failed", "error", err)
+		return ""
+	}
+	return string(encoded)
+}
+
+// upsertMovie runs the movie upsert in its own short transaction.
+func (s *Scanner) upsertMovie(ctx context.Context, row db.MovieRow) (int64, error) {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+
+	tx, err := s.database.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin movie tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	id, err := db.UpsertMovieTx(tx, row)
+	if err != nil {
+		return 0, fmt.Errorf("upsert movie: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit movie tx: %w", err)
+	}
+	return id, nil
+}
+
+// withWriteTx runs fn inside one short write transaction, serialised by dbMu.
+//
+// SQLite allows a single writer. Holding that lock across cover downloads and
+// ffmpeg invocations starves every other writer (the provider-health updates),
+// which is what produced SQLITE_BUSY warnings, so long work happens outside.
+func (s *Scanner) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+
+	tx, err := s.database.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit tx: %w", err)
+	}
+	return nil
+}
 
 // insertAssetsTx records the generated assets for a version.
 //
