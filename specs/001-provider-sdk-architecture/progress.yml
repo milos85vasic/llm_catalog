@@ -1,0 +1,62 @@
+# SpecKit progress for 001-provider-sdk-architecture
+#
+# Maintained by the executing agent. Phase numbering follows tasks.md.
+# `done` means verified by a fresh command whose output was seen, not by intent.
+
+feature: 001-provider-sdk-architecture
+stage: implement
+
+phases:
+  - id: 1
+    name: contract layer
+    status: done
+    evidence: "go test -race ./pkg/provider/ clean; registration rejects empty/duplicate/lying providers"
+
+  - id: 2
+    name: built-in adapters
+    status: in_progress
+    tasks_done: [T010, T011, T012, T013, T014, T015, T016, T017]
+    tasks_open: [T018, T019]
+    evidence: "go test -race ./internal/providers/ clean; seven providers wired with configured priorities"
+    note: "T018 (callers resolve through the registry) and T019 (priority-reorder proof) belong to the runtime wiring workstream."
+
+  - id: 3
+    name: out-of-process plugin protocol
+    status: done
+    evidence: "go test -race ./pkg/plugin/ clean, including subprocess conformance and protocol-violation cases"
+
+  - id: 4
+    name: API surface and persistence
+    status: done
+    evidence: "go test -race ./internal/db/ ./internal/api/v1/ clean; provider_settings migration verified on a populated database and idempotent; live GET /api/v1/providers returns 200"
+
+  - id: 5
+    name: SDK
+    status: in_progress
+    tasks_done: [T040, T041, T042, T043]
+    tasks_open: [T044, T045, T046]
+    evidence: "pkg/sdk builds, vets and passes gopls check; test suite in progress"
+
+  - id: 6
+    name: Simkl deferred / locally bootable
+    status: in_progress
+    tasks_done: [T050, T051]
+    tasks_open: [T052]
+    evidence: "docs/providers/simkl.md; tools/simklfixture + cmd/devsimkl; real SimklClient driven against the fixture in internal/metadata/simkl_fixture_test.go"
+
+  - id: 7
+    name: verification and handover
+    status: pending
+    tasks_open: [T060, T061, T062, T063, T064, T065]
+
+decisions:
+  - "SuperSpec's execute step asks for human approval at each phase checkpoint. The operator
+     granted unattended autonomous operation and forbade blocking, so checkpoints are
+     recorded here instead of pausing. This is an explicit, documented deviation."
+  - "provider_settings columns are nullable rather than NOT NULL (deviation from the written
+     spec, proposed by the implementing workstream and accepted): NULL means 'no operator
+     override', which makes a partial update genuinely partial via COALESCE."
+
+open_risks:
+  - "Simkl live success is not claimed: the configured client_id is Trakt's."
+  - "fcm-router points at localhost:19280, which is not running; DeepSeek primary is unaffected."
