@@ -177,3 +177,11 @@ This document records key architectural and implementation decisions made during
 **Rationale**: Direct LAN access to SMB shares works without VPN.
 
 **Date**: 2026-12-02
+
+## 23. Provider Cooldown & Retry System
+
+**Decision**: Per-provider state machine with test-and-recover protocol for handling rate limits (429), auth errors (401/403), and server errors (5xx). Each provider tracks state (healthy/cooling_down/testing/auth_failed), cooldown_until, consecutive_failures, and retry_count. After cooldown expires, a test call verifies recovery before re-enabling. Test calls retry 2-3 times with exponential backoff. Auth errors (401/403) transition to auth_failed state requiring manual admin intervention. Provider state persisted in SQLite (provider_state table) with audit trail in provider_events table.
+
+**Rationale**: Prevents hammering rate-limited providers, enables graceful degradation when providers are temporarily unavailable, ensures admin is notified of credential issues, and provides deterministic retry behavior based on provider-specific cooldown defaults (TMDB/OMDB/Fanart.tv/Watchmode/Trakt/Simkl: 1s base; FCM Router LLM: 5s base). Max cooldown capped at 300 seconds (5 minutes) with exponential backoff on consecutive failures.
+
+**Date**: 2026-12-03
