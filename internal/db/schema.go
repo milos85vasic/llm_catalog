@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS movies (
     certification TEXT,
     release_dates TEXT,             -- JSON
     watch_providers TEXT,           -- JSON
+    -- Artwork paths use '' for "absent", not NULL. SQLite yields NULL for missing
+    -- values, and scanning NULL into a plain Go string errors, so the empty string
+    -- is the scan-safe sentinel; every reader also guards against ''.
     poster_path TEXT,
     backdrop_path TEXT,
     logo_path TEXT,
@@ -66,6 +69,9 @@ CREATE TABLE IF NOT EXISTS movie_versions (
     quality_label TEXT,
     quality_score INTEGER,
     subtitle_languages TEXT,
+    -- Artwork paths use '' for "absent", not NULL. SQLite yields NULL for missing
+    -- values, and scanning NULL into a plain Go string errors, so the empty string
+    -- is the scan-safe sentinel; every reader also guards against ''.
     cover_path TEXT,
     thumbnail_low_path TEXT,
     thumbnail_high_path TEXT,
