@@ -2,7 +2,7 @@
 
 ## Commands (via bash wrapper)
 
-`catalog-scan` is a hand-written bash wrapper (versioned — it is source, not a build artifact). On first run it builds the CLI binary to `./catalog` at the repository root, then forwards the command and any extra arguments to it.
+`catalog-scan` is a hand-written bash wrapper (versioned — it is source, not a build artifact). It builds the CLI binary to `./catalog` at the repository root when that binary is missing, then `exec`s the command with the remaining arguments forwarded verbatim — so the binary's exit code becomes the wrapper's, and signals such as `^C` reach it directly. Every command the Go binary implements is reachable from the wrapper, including `paths`.
 
 ```bash
 # Initial full scan of all configured endpoints
@@ -17,15 +17,18 @@
 # Show catalogue summary
 ./catalog-scan status
 
-# Print the resolved storage paths (database, assets, temp, logs, state, base).
-# The wrapper has no `paths` command — call the binary directly.
-./catalog paths
+# Print the resolved storage paths (database, assets, temp, logs, state, base)
+./catalog-scan paths
 
 # Show version
 ./catalog-scan version
 
-# Wrapper help
+# Wrapper help (also: ./catalog-scan <command> --help)
 ./catalog-scan help
+
+# Rebuild ./catalog first, then run a command — needed after any Go change,
+# because the wrapper only builds when the binary is missing
+./catalog-scan --rebuild scan
 ```
 
 The same commands work directly: `./catalog scan`, or via `go run ./cmd/catalog scan`. Each command loads `config.yaml` from the current working directory, so run it from the repository root.
@@ -71,8 +74,8 @@ For every video file that is not skipped, in order:
 1. **ffprobe analysis** over a loopback HTTP range server — container, duration, bitrate, all streams, HDR detection, quality label/score. A probe failure is logged as a warning and the file is still catalogued without analysis fields.
 2. **Filename parsing** with a confidence score.
 3. **Identification** — if confidence is at or above `scanner.metadata_confidence_threshold`, enrichment proceeds with the parsed title. Otherwise the ffprobe `format_tags` cross-check runs first, and only if that also falls short is the LLM asked. Enrichment itself is TMDB, then OMDB on failure.
-4. **Assets** — cover download, thumbnails, and (if `generate_video_thumbnails`) frames. Frames are read by ffmpeg through the loopback range server, so there is no size cap and no local copy of the video.
-5. **Single transaction** — movie upsert, version row with analysis fields, `video_streams` rows, `assets` rows, subtitle rows and matches, and the `scan_state` fingerprint.
+4. **Assets** — cover download, thumbnails, and (if `generate_video_thumbnails`) frames. Frames are read by ffmpeg through the loopback range server, so there is no size cap and no local copy of the video; sampling is bounded to an opening window of at most 120 s (10 frames), so it never reads the whole runtime.
+5. **Three short transactions**, not one: (a) the movie upsert, (b) the version row with analysis fields — inserted as `processing_status = 'pending'` — and (c) `video_streams` rows, `assets` rows, subtitle rows and matches, the `scan_state` fingerprint, the derived `total_versions`, and finally the flip to `processing_status = 'complete'`. Cover/frame generation happens between (b) and (c), outside any transaction, so the SQLite write lock is never held across a download or an ffmpeg run. A run that dies before (c) commits leaves a `pending` version (retried by the next rescan) or, if it dies before (b), a version-less movie (reclaimed by `db.DeleteOrphanMovies`).
 
 A failed analysis or asset step never aborts the movie; each is a warning.
 
@@ -129,7 +132,7 @@ FROM provider_events ORDER BY id DESC LIMIT 50;
 - **API rate limits:** per-provider token bucket from `rate_limit_per_second`, plus cooldown/backoff in `provider_state`.
 - **Corrupted or unreadable video:** ffprobe error logged as a warning, movie catalogued without analysis fields.
 - **LLM provider failure:** recorded in `provider_state`, then the next enabled provider by `quality_score` is tried.
-- **Database write errors:** the per-file transaction is rolled back and the error is returned; the scan stops with `scan failed: ...`.
+- **Database write errors:** the failing per-file transaction is rolled back and the file is logged as a warning (`failed to process video file`) — one bad file never abandons the rest of the library. The run only aborts with `scan failed: ...` when the walk or the endpoint itself fails (dial/mount, listing error).
 - **Missing cover / frame generation failures:** logged as warnings, the version is still written.
 
 ## Logging
@@ -177,7 +180,7 @@ Layout under that base:
 
 ### Never write large data to the root filesystem
 
-The root filesystem on the reference workstation is **100 % full (~1.8 G free of 1.8 T)**. A full disk breaks SQLite writes, asset generation, and the Go build cache. Rules:
+The root filesystem on the reference workstation has filled to 100 % before, and a full disk breaks SQLite writes, asset generation, and the Go build cache rather than just one build. Treat free space as something that can disappear mid-run and never plan to use it. Rules:
 
 - Do **not** point `storage.base_dir`, `database.path`, or `assets.root` at the repository, `$HOME`, `/tmp`, `/var`, or `/` — `validate()` logs a loud warning for `/tmp`, `/` and system directories, but it will not stop you.
 - Nothing in the repo (`./data`, `./assets`, `./logs`) is used for large data once the `storage` section is set.
@@ -204,7 +207,7 @@ Everything in `assets/` is **regenerable** — cover art is re-downloadable from
 
 ### Resolving storage paths (`catalog paths`)
 
-Storage is configurable, so no script should assume `./data/`. `catalog paths` loads `config.yaml`, applies the same precedence rules as every other command, and prints the resolved locations as shell-friendly `KEY=value` lines on stdout:
+Storage is configurable, so no script should assume `./data/`. `catalog paths` (or `./catalog-scan paths`) loads `config.yaml`, applies the same precedence rules as every other command, and prints the resolved locations as shell-friendly `KEY=value` lines on stdout:
 
 ```bash
 $ ./catalog paths
@@ -222,7 +225,7 @@ The values are absolute and fully defaulted. Any non-fatal storage warnings (a p
 
 ```bash
 # Feed the resolved paths into your own shell
-while IFS='=' read -r key value; do export "$key=$value"; done < <(./catalog paths)
+while IFS='=' read -r key value; do export "$key=$value"; done < <(./catalog-scan paths)
 ```
 
 ### Relocating storage
@@ -311,12 +314,12 @@ Recovery decision guide:
 
 ## Local CI
 
-**CI runs only on this host.** Hosted runners are excluded by operator policy, so
-this repository has no `.github/workflows/` and no `.gitlab-ci.yml`. A hosted
-workflow (`ci.yml`) did briefly exist and was **removed deliberately by operator
-decision** — do not re-add it, and do not "helpfully" restore a GitHub Actions or
-GitLab pipeline. The local runner in `scripts/ci-local.sh` replaces it and is the
-single supported way to validate a change.
+**CI runs only on this host.** No hosted CI service is configured or permitted by
+operator policy: there is no CI configuration directory and no vendor pipeline
+file in this repository. A hosted workflow did briefly exist and was **removed
+deliberately by operator decision** — do not re-add one. The local runner in
+`scripts/ci-local.sh` replaces it and is the single supported way to validate a
+change.
 
 The runner never needs a database, an SMB share, or `config.yaml`: both
 `config.yaml` and `llm.yaml` are git-ignored because they hold real credentials,
@@ -354,7 +357,8 @@ Useful flags on `scripts/ci-local.sh` directly:
 
 ```bash
 ./scripts/ci-local.sh --race       # go test -race ./... -count=1
-./scripts/ci-local.sh --verbose    # echo each command, print the Go environment
+./scripts/ci-local.sh --verbose    # echo each command and print the Go version
+./scripts/ci-local.sh --only test  # run a single stage (fmt|build|vet|test|shellcheck|phase1)
 ./scripts/ci-local.sh --help       # usage
 ```
 
@@ -393,7 +397,8 @@ export GOTMPDIR=/mnt/DATA7TB/llm_catalog/tmp
 and creates those directories if missing. It refuses to run if either path would
 resolve onto the root filesystem, so a typo cannot silently fill it. Every
 `make` target delegates to the script, so no entry point can run Go with the
-default root-filesystem cache.
+default root-filesystem cache. The three resolved paths are printed in the
+runner's header on every run, with or without `--verbose`.
 
 The only network the runner may need is Go module downloads; module cache location
 is not changed.
@@ -407,3 +412,7 @@ is not changed.
 - Nothing installs a rotating file log handler, so `logging.output` (defaulted under `<base_dir>/logs/`) is advisory only.
 - `reset-db` does not clean the assets tree, leaving orphaned covers and thumbnails on disk. The assets tree is regenerable, so deleting `<base_dir>/assets` is always safe.
 - `database.wal_mode` is parsed but never read: `db.Open` always enables WAL. See [Backup & Restore](#backup--restore) for what that means when copying the file.
+- `database.max_open_connections` / `max_idle_connections` are parsed but never read; `db.Open` hardcodes a 4-connection pool.
+- `scanner.hash_algorithm` is parsed but never read: the content hash (only computed when `fast_scan: false`) is always SHA-256.
+- Frame extraction samples only an opening window (≤120 s, 10 frames). It is a contact sheet, not coverage of the whole runtime.
+- `GET /api/v1/covers/{movie_id}` and `/api/v1/artwork/{movie_id}/{type}` serve files from disk; they never fetch from a provider on demand, so a missing file stays missing until a scan regenerates it.

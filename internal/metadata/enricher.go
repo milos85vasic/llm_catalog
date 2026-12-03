@@ -100,8 +100,8 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 			if perr := e.psm.UpdateProviderStateAfterSuccess("tmdb"); perr != nil {
 				e.logger.Warn("failed to record TMDB provider success", "error", perr)
 			}
-			// Validate the result
-			if e.validateMovie(m) {
+			// Accept the result; the strict field set only decides complete vs partial.
+			if e.finaliseAcceptance(m) {
 				// Enrich with Watchmode streaming availability
 				watchReady, werr := e.psm.IsProviderReady("watchmode")
 				if werr != nil {
@@ -212,7 +212,7 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 				e.logger.Warn("OMDB enrichment failed", "error", err)
 			}
 		} else if m != nil {
-			if e.validateMovie(m) {
+			if e.finaliseAcceptance(m) {
 				if perr := e.psm.UpdateProviderStateAfterSuccess("omdb"); perr != nil {
 					e.logger.Warn("failed to record OMDB provider success", "error", perr)
 				}
@@ -232,12 +232,23 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 		m, err = e.enrichWithLLM(ctx, parsed, analysis)
 		if err != nil {
 			lastErr = err
-			if perr := e.psm.UpdateProviderStateAfterFailure("llm", extractErrorCode(err), err.Error()); perr != nil {
-				e.logger.Warn("failed to record LLM provider state", "error", perr)
+			if isNotFound(err) {
+				// The LLM answered; the follow-up TMDB lookup simply has no record
+				// of the title it named. Charging that to the LLM cooled down a
+				// working provider and then skipped it for unrelated files.
+				if perr := e.psm.UpdateProviderStateAfterSuccess("llm"); perr != nil {
+					e.logger.Warn("failed to record LLM provider state", "error", perr)
+				}
+				e.logger.Warn("LLM identified a title TMDB has no record of",
+					"title", title, "year", year)
+			} else {
+				if perr := e.psm.UpdateProviderStateAfterFailure("llm", extractErrorCode(err), err.Error()); perr != nil {
+					e.logger.Warn("failed to record LLM provider state", "error", perr)
+				}
+				e.logger.Warn("LLM enrichment failed", "error", err)
 			}
-			e.logger.Warn("LLM enrichment failed", "error", err)
 		} else if m != nil {
-			if e.validateMovie(m) {
+			if e.finaliseAcceptance(m) {
 				if perr := e.psm.UpdateProviderStateAfterSuccess("llm"); perr != nil {
 					e.logger.Warn("failed to record LLM provider success", "error", perr)
 				}
@@ -251,7 +262,7 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 	// If we got a movie but it's incomplete, try to fill gaps
 	if m != nil {
 		m = e.fillMissingFields(ctx, m)
-		if e.validateMovie(m) {
+		if e.finaliseAcceptance(m) {
 			return m, nil
 		}
 	}
@@ -563,6 +574,53 @@ func (e *Enricher) enrichArtwork(ctx context.Context, m *Movie) {
 	if discartURL, err := e.fanart.GetBestDiscart(ctx, m.TMDBID); err == nil && discartURL != "" {
 		m.DiscartPath = discartURL
 	}
+}
+
+// acceptMovie reports whether an enrichment result is good enough to catalogue.
+//
+// This is deliberately weaker than validateMovie. validateMovie demands the full
+// TMDB field set (a TMDB id, an original-size TMDB poster, cast, genres, runtime),
+// which no other provider can supply — so using it as the acceptance gate made
+// every fallback rung unreachable: an OMDB-only result always "failed validation"
+// and was thrown away, which is the opposite of what a fallback chain is for.
+//
+// A result is acceptable when it is anchored by at least one external identifier
+// and carries a real title, a plausible year and a plot. Richer providers still
+// produce richer rows; poorer ones produce an honestly-labelled partial row.
+func (e *Enricher) acceptMovie(m *Movie) bool {
+	if m == nil {
+		return false
+	}
+	if m.CanonicalTitle == "" || len(m.CanonicalTitle) < 2 {
+		return false
+	}
+	if m.Year < 1888 || m.Year > time.Now().Year()+2 {
+		return false
+	}
+	anchored := m.TMDBID > 0 || (strings.HasPrefix(m.IMDBID, "tt") && len(m.IMDBID) >= 7)
+	if !anchored {
+		return false
+	}
+	if m.Plot == "" || len(m.Plot) < 10 {
+		return false
+	}
+	return true
+}
+
+// finaliseAcceptance applies the enrichment status to an accepted result and
+// reports whether it is catalogue-worthy. A result that meets the strict field
+// set is "complete"; anything else is "partial", never silently "complete".
+func (e *Enricher) finaliseAcceptance(m *Movie) bool {
+	if !e.acceptMovie(m) {
+		return false
+	}
+	if e.validateMovie(m) {
+		return true // validateMovie already set EnrichmentStatus = "complete"
+	}
+	if m.EnrichmentStatus == "" {
+		m.EnrichmentStatus = "partial"
+	}
+	return true
 }
 
 func (e *Enricher) validateMovie(m *Movie) bool {

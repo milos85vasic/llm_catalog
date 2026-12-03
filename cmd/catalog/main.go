@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"llm-catalog/internal/assets"
 	"llm-catalog/internal/config"
@@ -19,6 +20,15 @@ func main() {
 	}
 
 	cmd := os.Args[1]
+
+	// A trailing --help/-h must never trigger real work: `catalog scan --help`
+	// used to start a full catalogue scan, which is a dangerous surprise.
+	for _, arg := range os.Args[2:] {
+		if arg == "--help" || arg == "-h" || arg == "help" {
+			printUsage()
+			return
+		}
+	}
 
 	switch cmd {
 	case "scan":
@@ -166,6 +176,15 @@ func runStatus() {
 
 	stats, err := db.Stats(database)
 	if err != nil {
+		// A database that exists but was never migrated (status before the first
+		// scan) is not an error condition worth a stack-trace-style message.
+		if strings.Contains(err.Error(), "no such table") {
+			fmt.Printf("Catalogue Status\n")
+			fmt.Printf("================\n")
+			fmt.Printf("Database %s has no catalogue yet — run `catalog scan` first.\n", cfg.Database.Path)
+			fmt.Printf("Endpoints configured: %d\n", len(cfg.Endpoints))
+			return
+		}
 		fmt.Fprintf(os.Stderr, "failed to read stats: %v\n", err)
 		os.Exit(1)
 	}

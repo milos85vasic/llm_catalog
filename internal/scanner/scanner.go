@@ -730,7 +730,7 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		ThumbnailLowPath:  thumbLow,
 		ThumbnailHighPath: thumbHigh,
 		FramePaths:        strings.Join(framePaths, ","),
-		Fingerprint: fingerprint,
+		Fingerprint:       fingerprint,
 		// Deliberately not "complete": the version row is created before its
 		// streams, assets and subtitles are written, so claiming completion here
 		// leaves a half-built version that a rescan would then skip forever once

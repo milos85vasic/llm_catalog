@@ -105,7 +105,7 @@ watchmode:
 **Behavior:** merged onto a validated TMDB result — fills streaming providers, and fills release date / runtime / rating only where those fields are still empty.
 
 **Endpoints Used:**
-- `/title/{tmdb_id}/details` — Streaming sources by TMDB ID (via `SearchByTMDBID`)
+- `/title/search?tmdb_id={id}` — streaming sources for a TMDB ID (`SearchByTMDBID`). Note this is the *search* endpoint, not `/title/{id}/details`.
 
 ### 5. Trakt.tv — Movie Metadata & Ratings
 
@@ -171,7 +171,7 @@ Stage 1: TMDB search + details
   └─ fails validation or errors → Stage 2
 
 Stage 2: OMDB (by IMDb ID first, then title + year)
-  └─ validates → return movie
+  └─ validates → return movie   (currently always the title+year branch — see Known gaps)
 
 Stage 3: LLM disambiguation
   └─ only when parser confidence < scanner.metadata_confidence_threshold
@@ -199,6 +199,8 @@ Two tables back the health model, created by `db.ProviderStateManager.EnsureTabl
 | `retry_count` | Retry attempts recorded |
 | `total_requests`, `total_tokens`, `total_prompt_tokens`, `total_completion_tokens` | Cumulative usage |
 | `total_failures`, `total_auth_failures`, `total_rate_limits` | Cumulative failure classes |
+
+Token counters are written by the LLM client only (`recordTokenUsage` per completion); the metadata/artwork clients move `total_requests` / failure counters but never tokens, since none of those APIs report usage.
 
 **`provider_events`** — append-only audit log with `event_type` in `state_transition`, `cooldown_start`, `cooldown_end`, `test_call`, `test_success`, `test_failure`, `admin_notified`, plus `old_state`, `new_state`, `error_code`, `error_message`, `cooldown_seconds`, `retry_count` and `created_at`.
 
@@ -228,7 +230,7 @@ All covers are downloaded at TMDB `original` size (typically 2000x3000+ pixels) 
 
 Anything else is deleted and the download is reported as failed. There is **no** minimum pixel dimension check and no perceptual-hash dedup.
 
-An existing local cover larger than 1 KB is reused without re-downloading, which makes rescans cheap.
+An existing local cover is reused without re-downloading when it passes the same validation (>= 1 KB **and** JPEG magic bytes) — not on size alone. That is what makes rescans cheap without handing a corrupt leftover back to the caller.
 
 ### Multi-Source Cover Download
 
@@ -401,4 +403,6 @@ go test ./internal/analyzer/... -v
 - `stats.api_keys_configured` is a hardcoded constant (`4`), not a count of configured credentials.
 - Watchmode, Fanart.tv, Trakt and Simkl expose a single credential each; the multi-key rotation described in older revisions of this document applies to OMDB only.
 - Fanart.tv URLs are stored on the `movies` row (`logo_path`, `clearart_path`, `discart_path`) but the images are not downloaded to `assets/`; `/api/v1/artwork/{movie_id}/{type}` serves the file path if one exists on disk.
-- The API has no write surface other than `POST /api/v1/movies/{id}/reprocess`; there is no trigger-scan endpoint, so scanning remains a CLI operation.
+- The API has no write surface other than `POST /api/v1/movies/{id}/reprocess`; there is no trigger-scan endpoint, so scanning remains a CLI operation. The reprocess handler also 404s on an unknown `id` rather than queueing nothing.
+- **Trakt merge is effectively unreachable in practice.** `Enricher.Enrich` passes `m.TMDBID` into `TraktClient.GetMovie`, but that method requests `/movies/{id}`, which Trakt resolves as a *Trakt* ID. Unless a Trakt ID happens to equal the TMDB ID the call 404s and the merge is skipped. This needs a code fix (look up by `trakt_id`/slug first); the docs describe the intended chain, not today's success rate.
+- **The OMDB IMDb-ID lookup path never fires.** In `Enrich` the TMDB result is assigned inside the `if tmdbReady` block (`m, err := ...`), so the outer movie is still nil when stage 2 runs; `enrichWithOMDB` therefore always takes the title + year branch. Also a code fix, not a documentation gap.

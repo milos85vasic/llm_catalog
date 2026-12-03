@@ -427,7 +427,15 @@ func (psm *ProviderStateManager) UpdateProviderStateAfterFailure(providerName st
 	ps.TotalFailures++
 
 	// Determine new state and cooldown
-	if errorCode == 401 || errorCode == 403 {
+	// 401/403 are credential failures; 400/404/412/422 mean the request contract
+	// or endpoint is wrong. Neither heals by itself during a scan, so they get the
+	// same long cooldown instead of an exponential backoff that retries a broken
+	// endpoint over and over and keeps an optional provider in the hot path.
+	terminal := errorCode == 401 || errorCode == 403 ||
+		errorCode == 400 || errorCode == 404 ||
+		errorCode == 412 || errorCode == 422
+
+	if terminal {
 		ps.State = ProviderStateAuthFailed
 		ps.CooldownUntil = now.Add(24 * time.Hour)
 		ps.TotalAuthFailures++

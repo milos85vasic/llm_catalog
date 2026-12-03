@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"llm-catalog/internal/config"
@@ -175,8 +176,14 @@ func TestOMDBClient_SearchMovie_NotFound(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for non-existent movie")
 	}
-	if err.Error() != "omdb: Movie not found!" {
-		t.Errorf("expected error 'omdb: Movie not found!', got %q", err.Error())
+	// The message must still name the cause, and the error must be classified as
+	// a not-found answer so caller-side health tracking does not treat an ordinary
+	// miss as a provider outage.
+	if !strings.Contains(err.Error(), "Movie not found!") {
+		t.Errorf("expected the error to mention 'Movie not found!', got %q", err.Error())
+	}
+	if !isNotFound(err) {
+		t.Errorf("a 'Movie not found!' answer must be classified as not-found, got: %v", err)
 	}
 }
 

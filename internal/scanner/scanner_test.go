@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"llm-catalog/internal/analyzer"
+	"llm-catalog/internal/assets"
 	"llm-catalog/internal/config"
 	"llm-catalog/internal/db"
 	"llm-catalog/internal/metadata"
@@ -689,6 +690,91 @@ func TestListingWorkerCountHonoursEndpoint(t *testing.T) {
 	}
 	if got := s.listingWorkerCount(config.Endpoint{MaxConcurrentListings: 3}); got != 3 {
 		t.Errorf("endpoint listing count = %d, want 3", got)
+	}
+}
+
+// TestScanSkipsDisabledEndpointKeepsItsRows pins the operator contract that
+// disabling an endpoint is a catalogue no-op: Scan must not dial it and must not
+// delete the movies/versions it contributed in an earlier run. Verified end to
+// end against a live SMB share (a disabled endpoint logs "endpoint disabled,
+// skipping" and every row survives); this test pins the same behaviour without
+// a network by pointing the disabled endpoint at a port that always refuses.
+func TestScanSkipsDisabledEndpointKeepsItsRows(t *testing.T) {
+	dir := t.TempDir()
+	database, err := db.Open(filepath.Join(dir, "scanner.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+	if err := db.Migrate(database); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	// Seed the row set owned by the endpoint that is about to be disabled.
+	tx, err := database.Begin()
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	movieID, err := db.UpsertMovieTx(tx, db.MovieRow{CanonicalTitle: "Copper Lullaby", Year: 2020})
+	if err != nil {
+		t.Fatalf("UpsertMovieTx: %v", err)
+	}
+	if _, err := db.InsertVersionTx(tx, db.VersionRow{
+		MovieID:          movieID,
+		EndpointID:       "disabled-ep",
+		DirectoryPath:    "/cliws/Beta",
+		FilePath:         "/cliws/Beta/Copper Lullaby (2020) 1080p.mkv",
+		RemoteURL:        "smb://127.0.0.1:1/media/cliws/Beta/Copper Lullaby (2020) 1080p.mkv",
+		Fingerprint:      "fp-disabled-endpoint",
+		ProcessingStatus: "complete",
+	}); err != nil {
+		t.Fatalf("InsertVersionTx: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	assetsCfg := config.Assets{
+		Root:            filepath.Join(dir, "assets"),
+		CoversDir:       "covers",
+		ThumbnailsDir:   "thumbnails",
+		FramesDir:       "frames",
+		ThumbnailFormat: "jpg",
+	}
+	cfg := &config.Config{
+		Assets: assetsCfg,
+		Scanner: config.Scanner{
+			WorkerCount:        2,
+			RootDivisionDepth:  1,
+			VideoExtensions:    []string{".mkv"},
+			SubtitleExtensions: []string{".srt"},
+		},
+		// Port 1 refuses immediately, so a dial would surface as an error
+		// rather than a hang; a nil return proves the endpoint was skipped.
+		Endpoints: []config.Endpoint{{
+			ID:                "disabled-ep",
+			Type:              "smb",
+			Root:              "smb://127.0.0.1:1/media/cliws/Beta",
+			Enabled:           false,
+			RetryCount:        1,
+			RetryDelaySeconds: 1,
+		}},
+	}
+
+	s := New(cfg, database, nil, nil, assets.NewManager(assetsCfg))
+	if err := s.Scan(false); err != nil {
+		t.Fatalf("Scan with a disabled endpoint must not fail, got: %v", err)
+	}
+
+	var movies, versions int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM movies`).Scan(&movies); err != nil {
+		t.Fatalf("count movies: %v", err)
+	}
+	if err := database.QueryRow(`SELECT COUNT(*) FROM movie_versions WHERE endpoint_id = ?`, "disabled-ep").Scan(&versions); err != nil {
+		t.Fatalf("count versions: %v", err)
+	}
+	if movies != 1 || versions != 1 {
+		t.Fatalf("rows after skipping a disabled endpoint = %d movies / %d versions, want 1/1 (disabling must not delete rows)", movies, versions)
 	}
 }
 

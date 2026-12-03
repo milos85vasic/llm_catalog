@@ -65,7 +65,7 @@ Behaviour details:
 - `validate()` resolves and defaults these paths but **creates nothing** — the DB and asset layers create directories.
 - `validate()` logs a warning (it does not fail) when a path resolves to `/`, under `/tmp`, or under one of `/usr`, `/etc`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/sys`, `/proc`, `/boot`, `/dev`, `/run`, `/srv`, `/opt`. Warnings are also exposed on `Config.Warnings`. `/var` and `/var/lib` are **not** in that list, so they warn only by operator judgement — do not point storage there.
 - The resolved values are mirrored back into the `storage` struct, so the effective config is inspectable from `storage` alone.
-- To see what a given `config.yaml` actually resolves to, run `./catalog paths` — it prints the resolved database, assets, temp, logs, state and base locations as `KEY=value` lines. See [operations.md — Resolving storage paths](operations.md#resolving-storage-paths-catalog-paths).
+- To see what a given `config.yaml` actually resolves to, run `./catalog-scan paths` (or `./catalog paths`) — it prints the resolved database, assets, temp, logs, state and base locations as `KEY=value` lines. See [operations.md — Resolving storage paths](operations.md#resolving-storage-paths-catalog-paths).
 
 ```yaml
 storage:
@@ -96,9 +96,9 @@ storage:
 | thumbnail_low_height | int | Low-quality thumbnail height (px) |
 | thumbnail_high_height | int | High-quality thumbnail height (px) |
 | thumbnail_quality | int | JPEG quality 1–100 |
-| thumbnail_format | string | `jpg`, `png`, `webp` |
+| thumbnail_format | string | Parsed but **unused** — thumbnails are always JPEG (`thumb_low_<id>.jpg`, `thumb_high_<id>.jpg`) |
 | generate_video_thumbnails | bool | Extract frames via ffmpeg |
-| frame_sample_interval_seconds | int | Frame sampling interval |
+| frame_sample_interval_seconds | int | Requested spacing between samples. `samplePlan` wants `10 × interval` seconds of runtime but clamps it to 120 s, then recomputes the spacing from that window: an interval up to 12 s is honoured, and anything larger just packs the same 10 frames closer together inside the 120 s window |
 
 Frame extraction does **not** require downloading the file: ffmpeg reads it through the same loopback `Range` server used for analysis, so there is no size threshold. Frames are skipped only when `generate_video_thumbnails` is false or `ffmpeg` is not on `PATH`.
 
@@ -107,9 +107,9 @@ Frame extraction does **not** require downloading the file: ffmpeg reads it thro
 | Field | Type | Description |
 |-------|------|-------------|
 | worker_count | int | Per-file worker-pool size, one pool per endpoint. `validate()` sets it to 8 when unset or <= 0, so the `min(8, NumCPU)` fallback inside `scanWorkerCount` only applies when the config was never validated (unit tests) |
-| root_division_depth | int | Directory depth at which to divide roots among workers |
+| root_division_depth | int | Depth whose directories become extra producer roots for the walk (default 1 when unset or <= 0). They feed the same worker pool; they are not pinned to individual workers |
 | skip_unchanged | bool | Skip unchanged files on rescan (parsed; change detection is driven by the `scan_state` table) |
-| hash_algorithm | string | Parsed but **unused**: the content hash (computed only when `fast_scan: false`) is always SHA-256 | |
+| hash_algorithm | string | Parsed but **unused**: the content hash (computed only when `fast_scan: false`) is always SHA-256 |
 | fast_scan | bool | Skip the content hash. The fingerprint becomes a local SHA-256 of `path\|size\|mtime`, so the file is never read over SMB just to hash it |
 | video_extensions | list | Video file extensions to detect |
 | subtitle_extensions | list | Subtitle file extensions to detect |
@@ -286,7 +286,7 @@ execution:
 - `config.LLM` (`sequential`, `max_concurrent`, `timeout_seconds`, `max_retries`) and the whole `config.OpenCV` section are parsed but not consumed. The ffprobe tag cross-check stands in for the intended OpenCV frame check.
 - `scanner.skip_unchanged`, `rescan.full_rescan_hours`, `rescan.detect_changes` and `rescan.state_file` are parsed but not enforced by the current code paths; change detection always uses the `scan_state` table. `rescan.state_file` / `storage.state_file` only affect the resolved path, which nothing writes to yet. Likewise `database.wal_mode` is unused because WAL is unconditional.
 - `endpoint.max_concurrent_listings` **is** live (it bounds concurrent directory listings, default 8). What is not live on the endpoint block: `type` is informational, `port` is ignored in favour of the port in the `root` URL, and only `smb://` roots scan successfully — FTP/NFS/HTTPS/WebDAV remain future work.
+- `assets.thumbnail_format` is parsed but unused: thumbnails are always written as `thumb_low_<id>.jpg` / `thumb_high_<id>.jpg` regardless of the value.
 - `scanner.hash_algorithm` is parsed and defaulted to `sha256`, but nothing reads it: `computeFingerprint` always hashes with SHA-256.
 - `database.max_open_connections` / `database.max_idle_connections` are parsed but unused; `db.Open` hardcodes a 4/4 pool.
 - `logging.level`, `logging.format`, `logging.rotate_max_size_mb` and `logging.rotate_max_backups` are parsed but unused. Only `logging.output` has an effect — and only on the resolved path that `storage.logs_dir` is derived from, not on where records go (stderr).
-- There is no `restart-after-config-change` behaviour: every command re-reads `config.yaml` from the working directory, so a long-running scan keeps the config it started with.

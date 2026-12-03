@@ -74,7 +74,7 @@ llm_catalog/
 | Concurrency | Bounded worker pool for file processing (`scanner.worker_count`, default 8) plus a listing semaphore (`endpoint.max_concurrent_listings`, default 8). `root_division_depth` only adds extra producer roots to that same pipeline |
 | Transaction atomicity | Three short transactions per file: movie upsert; version insert; then streams + assets + subtitles + `scan_state` together |
 | Cover = original size (4k/8k) | `cover_size: "original"` in config |
-| Processing status tracking | `processing_status` column on `movie_versions` |
+| Processing status tracking | `processing_status` column on `movie_versions`: created `pending`, flipped to `complete` in the same transaction that writes its streams/assets/subtitles, so a half-built version is retried rather than trusted |
 | Enrichment status tracking | `enrichment_status` column on `movies` |
 | Individual movie re-processing | `POST /api/v1/movies/{id}/reprocess` REST endpoint |
 | Full REST API | Gin Gonic over cleartext HTTP/2 (h2c), 12 routes |
@@ -149,8 +149,7 @@ go build -o bin/catalog ./cmd/catalog
 ./catalog-scan version
 
 # Print the resolved storage paths (database, assets, temp, logs, state)
-# The wrapper does not expose this one — call the binary directly.
-./catalog paths
+./catalog-scan paths
 ```
 
 Both binaries read `config.yaml` from the current working directory, so run them from the repository root.
@@ -174,7 +173,7 @@ The database lives under `storage.base_dir` (default `/mnt/DATA7TB/llm_catalog`)
 
 ```bash
 # Resolve the catalogue DB path the running config actually uses
-DB=$(./catalog paths | sed -n 's/^CATALOG_DB_PATH=//p')
+DB=$(./catalog-scan paths | sed -n 's/^CATALOG_DB_PATH=//p')
 
 # Query the catalogue
 sqlite3 "$DB" "SELECT * FROM movies LIMIT 10;"
@@ -197,11 +196,11 @@ sqlite3 "$DB" "SELECT language, codec_name, COUNT(*) FROM video_streams WHERE st
 
 ## Verification and Local CI
 
-**CI runs only on this host.** Hosted runners are excluded by operator policy, so
-this repository has no `.github/workflows/` and no `.gitlab-ci.yml`. A hosted
-workflow (`ci.yml`) did briefly exist and was **removed deliberately by operator
-decision** — do not re-add it. The local runner in `scripts/ci-local.sh` replaces
-it and is the only supported way to validate a change.
+**CI runs only on this host.** No hosted CI service is configured or permitted by
+operator policy: this repository has no CI configuration directory and no
+vendor pipeline file. A hosted workflow did briefly exist and was **removed
+deliberately** — do not re-add one. The local runner in `scripts/ci-local.sh`
+replaces it and is the only supported way to validate a change.
 
 Run the full gate before you push or hand off:
 
@@ -223,8 +222,9 @@ make fmt-fix  # rewrite tracked .go files with gofmt
 
 The runner prints one section per stage and ends with a summary showing each
 stage's result and elapsed time, exiting non-zero if any stage failed. Flags:
-`--race` (test under the race detector), `--verbose` (echo commands and print the
-Go environment), `--help`.
+`--race` (test under the race detector), `--verbose` (echo each command and print
+the Go version), `--only NAME` (run named stage(s): `fmt,build,vet,test,shellcheck,phase1`,
+which is what every `make` target uses), `--help`.
 
 `--phase1` is **off by default**: `./test_phase1.sh` drives a real scan against a
 live SMB share with real credentials and deletes/restores the catalogue database.
@@ -247,7 +247,7 @@ no entry point can run Go with the default root-filesystem cache. See
 
 ## CLI Reference
 
-`cmd/catalog` is the CLI. `./catalog-scan` is a hand-written bash wrapper around it: on first run it builds `./catalog` at the repository root, then forwards the command plus any extra arguments verbatim. All commands read `config.yaml` from the working directory, so run them from the repo root.
+`cmd/catalog` is the CLI. `./catalog-scan` is a hand-written bash wrapper around it: it builds `./catalog` at the repository root when that binary is missing (or when you pass `--rebuild`), then `exec`s the command with the remaining arguments forwarded verbatim, so the binary's exit code and signals such as `^C` reach it unchanged. `./catalog-scan <command> --help` prints the wrapper's own help instead of forwarding the flag (the Go binary has no flag parser). All commands read `config.yaml` from the working directory, so run them from the repo root.
 
 | Command | Wrapper | What it does |
 | --- | --- | --- |
@@ -255,9 +255,10 @@ no entry point can run Go with the default root-filesystem cache. See
 | `rescan` | `./catalog-scan rescan` | Same walk, but skips a file whose fingerprint matches `scan_state` **and** whose version is `processing_status = 'complete'`. Also skips fingerprints already catalogued complete elsewhere |
 | `reset-db` | `./catalog-scan reset-db` | Deletes all rows from all ten tables in one transaction (child tables first). Files under `assets/` are left on disk |
 | `status` | `./catalog-scan status` | Prints movie count, version count, configured endpoint count and one line per endpoint. No DB writes |
-| `paths` | `./catalog paths` | Prints the **resolved** storage locations as shell-friendly `KEY=value` lines: `CATALOG_DB_PATH`, `CATALOG_ASSETS_ROOT`, `CATALOG_TEMP_DIR`, `CATALOG_LOGS_DIR`, `CATALOG_STATE_FILE`, `CATALOG_STORAGE_BASE`. Non-fatal storage warnings go to stderr. The wrapper has no `paths` command — call `./catalog` directly |
+| `paths` | `./catalog-scan paths` | Prints the **resolved** storage locations as shell-friendly `KEY=value` lines: `CATALOG_DB_PATH`, `CATALOG_ASSETS_ROOT`, `CATALOG_TEMP_DIR`, `CATALOG_LOGS_DIR`, `CATALOG_STATE_FILE`, `CATALOG_STORAGE_BASE`. Non-fatal storage warnings go to stderr |
 | `version` | `./catalog-scan version` | Prints `llm-catalog v0.1.0 (Phase 1)` |
 | — | `./catalog-scan help` | Wrapper-only usage text |
+| — | `./catalog-scan --rebuild [cmd]` | Rebuilds `./catalog` first, then runs `cmd`. Needed after any Go change: the wrapper only builds when the binary is missing |
 
 Running `catalog` with no argument (or an unknown command) prints usage and exits non-zero. There is no `serve`/`api` subcommand: the API is a separate binary.
 
@@ -380,6 +381,8 @@ These are behaviours the code does not implement today, listed so the docs do no
 - Only `smb://` roots scan. `type: ftp | nfs | https | webdav` is accepted by the config parser and then rejected by the scanner; the `type` value itself is informational and only the `root` prefix is checked.
 - `scanner.hash_algorithm` is parsed but never read: the content hash (used only when `fast_scan: false`) is always SHA-256.
 - `endpoint.port` is parsed but never read: the port comes from the `smb://host:port/share` root URL and defaults to 445.
+- `database.max_open_connections` / `max_idle_connections` and `assets.thumbnail_format` are parsed but never read: `db.Open` hardcodes a 4-connection pool and thumbnails are always JPEG.
+- No Phase 2 client exists in this repository: the only consumer of the catalogue today is the REST API plus `sqlite3` by hand.
 - `GET /api/v1/stats` reports `api_keys_configured` as a hardcoded `4`, not a real count.
 - There is no resume-after-interruption; a failed endpoint restarts its walk on the next run.
 - Cover download validates JPEG magic bytes and a 1 KB floor only — no pixel-dimension check and no perceptual-hash dedup.

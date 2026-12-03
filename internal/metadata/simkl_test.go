@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 
@@ -107,12 +108,18 @@ func TestSimklClient_SearchMovie_Success(t *testing.T) {
 	if gotExtended != "full" {
 		t.Errorf("extended = %q, want full", gotExtended)
 	}
+	// Compare as a SET, not a sequence: the query is built from url.Values, whose
+	// map iteration order Go deliberately randomises. Asserting the order made this
+	// test fail intermittently (roughly one run in eight).
+	sort.Strings(queryKeys)
 	if strings.Join(queryKeys, ",") != "client-id,extended" {
 		t.Errorf("query keys = %v, want exactly [client-id extended]", queryKeys)
 	}
 	// The client secret is a write-path credential and must never ride a read.
-	if strings.Contains(strings.Join(queryKeys, ","), "client_secret") {
-		t.Errorf("client secret leaked into query: %v", queryKeys)
+	for _, key := range queryKeys {
+		if key == "client_secret" {
+			t.Errorf("client secret leaked into query: %v", queryKeys)
+		}
 	}
 
 	if movie == nil {

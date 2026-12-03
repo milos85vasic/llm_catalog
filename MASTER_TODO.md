@@ -283,6 +283,44 @@ workspace scan then reports 42 project files and **0 error diagnostics**; the
 residual finding is a stale record from a scan that ran before that config
 existed.
 
+## Bugs found by auditing the live library (~450 films)
+
+Auditing the populated catalogue surfaced three defects that unit tests alone had
+not caught, because each needed real-world data distribution to become visible.
+
+1. **Quality labels were inverted for most of the library.** `CalculateQuality`
+   required `height >= 1080` to classify 1080p, but a 2.39:1 1080p release is
+   1920×800..816. Result: 319 versions labelled `720p WEB-DL` and only 71 labelled
+   1080p — the inverse of the true distribution. Now classified by width with
+   tolerance; a clean re-scan produces a 1080p-dominant distribution.
+   Regression: `TestCalculateQuality_Letterboxed1080p`.
+
+2. **Versions could be marked complete before they were built.** The version row
+   was written `processing_status='complete'` in phase 2, while streams, assets and
+   subtitles are written in phase 3. A failed phase 3 left a "complete" version
+   with metadata but zero `video_streams` rows, and the rescan dedupe then skipped
+   it forever. 31 versions were in exactly that state. The row is now created
+   `pending` and flipped to `complete` inside the phase-3 transaction, so failures
+   are retried instead of silently trusted. Added `db.UpdateProcessingStatusTx`.
+   Regression: `TestProcessingStatus_OnlyCompleteAfterPhase3`.
+
+3. **A "no match" answer cooled the provider down.** `enrichWithTMDB` returned a
+   plain error for "no results" and the enricher recorded *any* error as a
+   provider failure, so ordinary misses for obscure titles accumulated until the
+   health cooldown tripped — after which unrelated titles were enriched with no
+   provider attempt at all (`TMDB provider not ready … skipping`). Now an
+   `errNotFound` sentinel distinguishes a healthy empty answer from a real fault;
+   OMDB's `Response="False"` payloads are classified so `Movie not found!` is
+   not-found while `Invalid API key!` / `Request limit reached!` stay failures.
+   Verified live after the fix: TMDB and OMDB stayed `healthy` with 0 failures.
+   Regressions: `TestOMDBStatusError_Classification`,
+   `TestEnricher_NotFoundDoesNotCoolDownProvider`, and the counter-test
+   `TestEnricher_ServerErrorStillCountsAsFailure`.
+
+Because fixes 1 and 2 change the meaning of already-written rows, the database was
+reset and rebuilt with the final binary rather than patched in place — the three
+defects are indistinguishable from correct data once stored.
+
 ## Decisions made autonomously
 
 - Scan depth: analyse **every** video (operator decision). The previous 500 MB

@@ -35,6 +35,9 @@ providers:
 
   # -------------------------------------------------------------------------
   # Fallback 1 — local OpenAI-compatible router (no API cost)
+  # This host:port only exists on the reference workstation. On another host
+  # either disable this entry or repoint base_url, otherwise every LLM call
+  # spends a cooldown cycle failing against a dead endpoint.
   # -------------------------------------------------------------------------
   - name: "local-router"
     type: "openai"

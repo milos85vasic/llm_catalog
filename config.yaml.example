@@ -8,13 +8,13 @@
 endpoints:
   - id: "synology-home"
     name: "Synology NAS — Movies"
-    type: "smv"                       # smv (SMB). Roots must start with smb:// — other transports are rejected by the scanner
+    type: "smb"                       # informational only: the scanner checks that root starts with smb:// and rejects anything else
     root: "smb://synology4.local/data18/Филмови"
     username: "reader"
     password: "CHANGE_ME"
     domain: ""
     workgroup: ""
-    port: 445
+    port: 445                         # parsed but unused — the port comes from the root URL (smb://host:445/share)
     timeout_seconds: 30
     max_concurrent_listings: 8
     enabled: true                     # disabled endpoints are skipped, their data is kept
@@ -22,7 +22,7 @@ endpoints:
     retry_delay_seconds: 5            # fixed sleep between attempts
   - id: "synology-office"
     name: "Synology NAS — Movies (office)"
-    type: "smv"
+    type: "smb"
     root: "smb://synology2.local/data/Филмови"
     username: "reader"
     password: "CHANGE_ME"
@@ -72,9 +72,9 @@ storage:
 database:
   # Leave empty to use <storage.base_dir>/data/movie_catalog.sqlite.
   path: ""
-  # Enable WAL mode for better concurrent read/write performance
+  # Parsed but unused: db.Open always enables WAL.
   wal_mode: true
-  # Connection pool (SQLite is file-based; keep small)
+  # Parsed but unused: db.Open hardcodes a 4-connection pool.
   max_open_connections: 1
   max_idle_connections: 1
 
@@ -103,9 +103,9 @@ assets:
 # ---------------------------------------------------------------------------
 scanner:
   worker_count: 8
-  root_division_depth: 3
+  root_division_depth: 3            # extra producer roots for the walk; defaults to 1 when unset
   skip_unchanged: true
-  hash_algorithm: "sha256"
+  hash_algorithm: "sha256"          # parsed but unused — the content hash is always SHA-256
   # Fast scan: skip content hash, use path+size+mtime only (much faster over SMB)
   fast_scan: true
   video_extensions:
@@ -188,7 +188,7 @@ trakt:
 # Simkl — multi-media tracking and ratings
 # ---------------------------------------------------------------------------
 simkl:
-  client_id: "YOUR_SIMLK_CLIENT_ID"
+  client_id: "YOUR_SIMKL_CLIENT_ID"
   client_secret: "YOUR_SIMLK_CLIENT_SECRET"
   base_url: "https://api.simkl.com"
   timeout_seconds: 15
@@ -221,9 +221,9 @@ opencv:
 # Rescan / change detection
 # ---------------------------------------------------------------------------
 rescan:
-  full_rescan_hours: 0
-  detect_changes: true
-  # Log scan state per directory. Defaults to <storage.base_dir>/state/scan_state.json
+  full_rescan_hours: 0               # parsed but not enforced today
+  detect_changes: true               # parsed but not enforced today; change detection uses the scan_state table
+  # Resolved path only — nothing writes this file. Defaults to <storage.base_dir>/state/scan_state.json
   state_file: ""
 
 # ---------------------------------------------------------------------------

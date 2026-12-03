@@ -7,8 +7,9 @@ This directory contains all documentation, design specs, and operational materia
 | `configuration.md` | Full configuration reference for `config.yaml` and `llm.yaml`, including `.example` usage |
 | `architecture.md` | System design, concurrency model, ffprobe analysis pipeline, DB schema, provider state |
 | `api-integration.md` | Every metadata/artwork/streaming provider contract, the enrichment chain order, and the REST API surface |
-| `operations.md` | Scanning, rescanning, DB reset, provider health, recovery, backup, error handling |
+| `operations.md` | Scanning, rescanning, DB reset, provider health, recovery, backup, local CI, error handling |
 | `superpowers/specs/` | Approved design documents (brainstorming gate) |
+| `superpowers/plans/` | Implementation plans derived from those specs |
 
 All configuration files that contain secrets (`config.yaml`, `llm.yaml`) are **git-ignored**. Committed `.example` templates show the expected shape without credentials.
 
@@ -23,8 +24,8 @@ Nothing large is ever written into the repository. Every growing location resolv
 | Thumbnails | `/mnt/DATA7TB/llm_catalog/assets/thumbnails` |
 | Video frames | `/mnt/DATA7TB/llm_catalog/assets/frames` |
 | Scratch (`TMPDIR`) | `/mnt/DATA7TB/llm_catalog/tmp` |
-| Logs | `/mnt/DATA7TB/llm_catalog/logs/catalog.log` |
-| Rescan state | `/mnt/DATA7TB/llm_catalog/state/scan_state.json` |
+| Logs | `/mnt/DATA7TB/llm_catalog/logs/catalog.log` (resolved path only — nothing writes it today; both binaries log to stderr) |
+| Rescan state | `/mnt/DATA7TB/llm_catalog/state/scan_state.json` (resolved path only — change detection lives in the `scan_state` table) |
 
 Set `storage.base_dir` to relocate all of it at once; `database.path` and `assets.root` remain available as per-component overrides. See [configuration.md — storage](configuration.md#storage) and [operations.md — Disk Layout and Disk-Safety](operations.md#disk-layout-and-disk-safety).
 
