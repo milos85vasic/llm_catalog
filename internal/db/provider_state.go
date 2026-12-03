@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"sync"
 	"fmt"
 	"log/slog"
 	"time"
@@ -49,6 +50,32 @@ type ProviderEvent struct {
 // ProviderStateManager manages provider cooldown and retry state.
 type ProviderStateManager struct {
 	database *sql.DB
+
+	// mu serialises read-modify-write cycles on provider_state.
+	//
+	// Every After* method used to SELECT the row, mutate the struct in Go and
+	// write the whole thing back with no guard. All scan workers call these
+	// concurrently, so a success racing a failure could resurrect "healthy" and
+	// erase a cooldown, and the total_* counters were last-write-wins. The
+	// failure-attribution data every retry decision depends on was being
+	// silently corrupted.
+	mu sync.Mutex
+}
+
+// MutateProviderState applies fn to a provider's state while holding mu, then
+// persists the result. Read-modify-write must never happen outside this helper.
+func (psm *ProviderStateManager) MutateProviderState(providerName string, fn func(*ProviderState) error) error {
+	psm.mu.Lock()
+	defer psm.mu.Unlock()
+
+	ps, err := psm.GetProviderState(providerName)
+	if err != nil {
+		return err
+	}
+	if err := fn(ps); err != nil {
+		return err
+	}
+	return psm.UpdateProviderState(ps)
 }
 
 // NewProviderStateManager creates a new provider state manager.
@@ -362,6 +389,9 @@ func (psm *ProviderStateManager) RecordProviderEvent(providerName, eventType str
 
 // IsProviderReady checks if a provider is ready to be called (not in cooldown or auth_failed).
 func (psm *ProviderStateManager) IsProviderReady(providerName string) (bool, error) {
+	psm.mu.Lock()
+	defer psm.mu.Unlock()
+
 	ps, err := psm.GetProviderState(providerName)
 	if err != nil {
 		return false, err
@@ -390,6 +420,9 @@ func (psm *ProviderStateManager) IsProviderReady(providerName string) (bool, err
 
 // UpdateProviderStateAfterSuccess records a successful API call for a provider.
 func (psm *ProviderStateManager) UpdateProviderStateAfterSuccess(providerName string) error {
+	psm.mu.Lock()
+	defer psm.mu.Unlock()
+
 	ps, err := psm.GetProviderState(providerName)
 	if err != nil {
 		return err
@@ -413,6 +446,9 @@ func (psm *ProviderStateManager) UpdateProviderStateAfterSuccess(providerName st
 
 // UpdateProviderStateAfterFailure records a failed API call for a provider.
 func (psm *ProviderStateManager) UpdateProviderStateAfterFailure(providerName string, errorCode int, errorMessage string) error {
+	psm.mu.Lock()
+	defer psm.mu.Unlock()
+
 	ps, err := psm.GetProviderState(providerName)
 	if err != nil {
 		return err
@@ -461,7 +497,13 @@ func (psm *ProviderStateManager) UpdateProviderStateAfterFailure(providerName st
 	}
 	cooldownSeconds := baseCooldown
 	if ps.ConsecutiveFailures > 1 {
-		cooldownSeconds = baseCooldown * (1 << (ps.ConsecutiveFailures - 1))
+		// Cap the exponent: 1 << (n-1) overflows to a negative int at n >= 64,
+		// which put cooldown_until in the past and caused a retry storm.
+		shift := ps.ConsecutiveFailures - 1
+		if shift > 20 {
+			shift = 20
+		}
+		cooldownSeconds = baseCooldown * (1 << shift)
 		if cooldownSeconds > MaxCooldownSeconds {
 			cooldownSeconds = MaxCooldownSeconds
 		}
@@ -493,6 +535,9 @@ func (psm *ProviderStateManager) CanAttemptTestCall(providerName string) (bool, 
 
 // UpdateProviderStateAfterTestCall records a test call attempt.
 func (psm *ProviderStateManager) UpdateProviderStateAfterTestCall(providerName string, success bool, errorCode *int, errorMessage string) error {
+	psm.mu.Lock()
+	defer psm.mu.Unlock()
+
 	ps, err := psm.GetProviderState(providerName)
 	if err != nil {
 		return err

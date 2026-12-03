@@ -451,30 +451,29 @@ func (c *Client) postJSON(p ProviderConfig, path string, body interface{}, parse
 
 // isProviderReady checks if a provider is ready to be called (not in cooldown or auth_failed).
 func (c *Client) isProviderReady(providerName string) (bool, error) {
-	ps, err := c.psm.GetProviderState(providerName)
+	var ready bool
+	err := c.psm.MutateProviderState(providerName, func(ps *db.ProviderState) error {
+		now := time.Now().UTC()
+
+		// Auto-reset auth_failed after the 24h cooldown expires.
+		if ps.State == ProviderStateAuthFailed && now.After(ps.CooldownUntil) {
+			ps.State = ProviderStateCoolingDown
+			ps.ConsecutiveFailures = 0
+			ps.RetryCount = 0
+			ready = true
+			return nil
+		}
+		if ps.State == ProviderStateAuthFailed {
+			ready = false
+			return nil
+		}
+		ready = !(ps.State == ProviderStateCoolingDown && now.Before(ps.CooldownUntil))
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	now := time.Now().UTC()
-
-	// Auto-reset auth_failed after cooldown expires (24 hours)
-	if ps.State == ProviderStateAuthFailed && now.After(ps.CooldownUntil) {
-		ps.State = ProviderStateCoolingDown
-		ps.ConsecutiveFailures = 0
-		ps.RetryCount = 0
-		if err := c.psm.UpdateProviderState(ps); err != nil {
-			slog.Warn("failed to auto-reset auth_failed provider", "provider", providerName, "error", err)
-		}
-		return true, nil
-	}
-
-	if ps.State == ProviderStateAuthFailed {
-		return false, nil
-	}
-	if ps.State == ProviderStateCoolingDown && now.Before(ps.CooldownUntil) {
-		return false, nil
-	}
-	return true, nil
+	return ready, nil
 }
 
 // recordProviderFailure records a provider failure in the provider state.
@@ -561,17 +560,17 @@ func (c *Client) recordProviderSuccess(providerName string) error {
 
 // recordTokenUsage records token usage from a provider response.
 func (c *Client) recordTokenUsage(providerName string, promptTokens, completionTokens, totalTokens int) {
-	ps, err := c.psm.GetProviderState(providerName)
+	// Mutate atomically: concurrent workers would otherwise lose increments when
+	// two of them read the same row and write it back.
+	err := c.psm.MutateProviderState(providerName, func(ps *db.ProviderState) error {
+		ps.TotalTokens += totalTokens
+		ps.TotalPromptTokens += promptTokens
+		ps.TotalCompletionTokens += completionTokens
+		ps.TotalRequests++
+		ps.UpdatedAt = time.Now().UTC()
+		return nil
+	})
 	if err != nil {
-		slog.Warn("failed to get provider state for token tracking", "provider", providerName, "error", err)
-		return
-	}
-	ps.TotalTokens += totalTokens
-	ps.TotalPromptTokens += promptTokens
-	ps.TotalCompletionTokens += completionTokens
-	ps.TotalRequests++
-	ps.UpdatedAt = time.Now().UTC()
-	if err := c.psm.UpdateProviderState(ps); err != nil {
 		slog.Warn("failed to record token usage", "provider", providerName, "error", err)
 	}
 }

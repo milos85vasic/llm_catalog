@@ -1,6 +1,8 @@
 package db
 
 import (
+	"database/sql"
+	"sync"
 	"testing"
 	"time"
 
@@ -278,5 +280,99 @@ func TestProviderStateManager_UnknownProvider(t *testing.T) {
 	}
 	if ps.ProviderName != "nonexistent_provider" {
 		t.Fatalf("expected provider_name=nonexistent_provider, got %s", ps.ProviderName)
+	}
+}
+
+// TestProviderState_ConcurrentUpdatesDoNotLoseCounters is the regression test for
+// a race that silently corrupted failure attribution. UpdateProviderStateAfterFailure
+// used to SELECT the row, mutate it in Go and write the whole struct back with no
+// guard, so concurrent scan workers overwrote each other: counters were
+// last-write-wins and a success racing a failure could resurrect "healthy" and
+// erase a cooldown. Every retry decision downstream depended on that data.
+func TestProviderState_ConcurrentUpdatesDoNotLoseCounters(t *testing.T) {
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer database.Close()
+
+	psm := NewProviderStateManager(database)
+	if err := psm.EnsureTables(); err != nil {
+		t.Fatalf("ensure tables: %v", err)
+	}
+	if _, err := psm.GetProviderState("racer"); err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+
+	const workers = 24
+	const perWorker = 8
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			for j := 0; j < perWorker; j++ {
+				if err := psm.UpdateProviderStateAfterFailure("racer", 500, "boom"); err != nil {
+					t.Errorf("record failure: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	state, err := psm.GetProviderState("racer")
+	if err != nil {
+		t.Fatalf("get state: %v", err)
+	}
+
+	want := workers * perWorker
+	if state.TotalFailures != want {
+		t.Errorf("total_failures = %d, want %d (concurrent updates lost increments)",
+			state.TotalFailures, want)
+	}
+	if state.ConsecutiveFailures != want {
+		t.Errorf("consecutive_failures = %d, want %d", state.ConsecutiveFailures, want)
+	}
+}
+
+// TestProviderState_BackoffDoesNotOverflow guards the exponentiation: 1 << (n-1)
+// overflows to a negative int once n >= 64, which put cooldown_until in the past
+// and turned the cooldown into a retry storm.
+func TestProviderState_BackoffDoesNotOverflow(t *testing.T) {
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer database.Close()
+
+	psm := NewProviderStateManager(database)
+	if err := psm.EnsureTables(); err != nil {
+		t.Fatalf("ensure tables: %v", err)
+	}
+
+	ps, err := psm.GetProviderState("overflow")
+	if err != nil {
+		t.Fatalf("get state: %v", err)
+	}
+	ps.ConsecutiveFailures = 200 // far beyond the shift-overflow threshold
+	if err := psm.UpdateProviderState(ps); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	if err := psm.UpdateProviderStateAfterFailure("overflow", 500, "boom"); err != nil {
+		t.Fatalf("record failure: %v", err)
+	}
+
+	state, err := psm.GetProviderState("overflow")
+	if err != nil {
+		t.Fatalf("get state: %v", err)
+	}
+	if !state.CooldownUntil.After(time.Now().UTC()) {
+		t.Errorf("cooldown_until = %v is not in the future: backoff overflowed", state.CooldownUntil)
+	}
+	if state.ConsecutiveFailures <= 200 {
+		t.Errorf("consecutive_failures = %d, want > 200", state.ConsecutiveFailures)
 	}
 }

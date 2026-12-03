@@ -78,7 +78,10 @@ func (e *Enricher) Enrich(ctx context.Context, parsed *parser.ParsedFilename, an
 	}
 
 	if tmdbReady {
-		m, err := e.enrichWithTMDB(ctx, title, year)
+		// Assign, do not declare: ':=' here shadowed the outer m/err, so a TMDB
+		// result that later failed the strict gate was invisible to the OMDB
+		// fallback and to fillMissingFields — TMDB data was silently discarded.
+		m, err = e.enrichWithTMDB(ctx, title, year)
 		if err != nil {
 			lastErr = err
 			if isNotFound(err) {
@@ -430,7 +433,9 @@ func (e *Enricher) tmdbDetailsToMovie(d *TMDBDetails) *Movie {
 		EnrichmentStatus: "partial",
 	}
 
-	if d.ReleaseDate != "" {
+	// Guard the slice: a 1-3 character release_date used to panic here, and the
+	// panic happened in a scan worker goroutine with no recover, killing the run.
+	if len(d.ReleaseDate) >= 4 {
 		if y, err := strconv.Atoi(d.ReleaseDate[:4]); err == nil {
 			m.Year = y
 		}
