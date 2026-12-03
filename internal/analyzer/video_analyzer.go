@@ -481,13 +481,13 @@ func CalculateQuality(video *StreamInfo, audioStreams []StreamInfo) (label strin
 
 	// Resolution score
 	switch {
-	case video.Width >= 3840 && video.Height >= 2160:
+	case video.Width >= 3400 || video.Height >= 1900:
 		score += 100 // 4K
-	case video.Width >= 2560 && video.Height >= 1440:
+	case video.Width >= 2500 || video.Height >= 1400:
 		score += 85 // 1440p
-	case video.Width >= 1920 && video.Height >= 1080:
-		score += 70 // 1080p
-	case video.Width >= 1280 && video.Height >= 720:
+	case video.Width >= 1800 || video.Height >= 1000:
+		score += 70 // 1080p, including letterboxed 2.39:1 (1920x800..816)
+	case video.Width >= 1200 || video.Height >= 680:
 		score += 50 // 720p
 	default:
 		score += 30 // SD
@@ -538,10 +538,14 @@ func CalculateQuality(video *StreamInfo, audioStreams []StreamInfo) (label strin
 		}
 	}
 
-	// Determine label based on score AND resolution
-	is4K := video.Width >= 3840 && video.Height >= 2160
-	is1080p := video.Width >= 1920 && video.Height >= 1080
-	is720p := video.Width >= 1280 && video.Height >= 720
+	// Determine label based on score AND resolution.
+	//
+	// Classify by WIDTH, with tolerance. Requiring the height to reach 1080
+	// mislabels every letterboxed film: a 2.39:1 1080p release is 1920x800..816,
+	// so a height>=1080 test reported 720p for the majority of a real library.
+	is4K := video.Width >= 3400 || video.Height >= 1900
+	is1080p := !is4K && (video.Width >= 1800 || video.Height >= 1000)
+	is720p := !is4K && !is1080p && (video.Width >= 1200 || video.Height >= 680)
 
 	switch {
 	case is4K:

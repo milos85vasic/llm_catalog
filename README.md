@@ -19,25 +19,25 @@ llm_catalog/
 ├── catalog               # Built CLI binary at repo root (git-ignored)
 ├── bin/catalog           # Optional build output location (git-ignored)
 ├── bin/api               # Optional build output location (git-ignored)
-├── assets/               # In-repo placeholder only (`assets/.gitkeep`); runtime artwork goes to <storage.base_dir>/assets
-│   ├── covers/
-│   ├── thumbnails/
-│   └── frames/
-├── data/                 # Legacy in-repo DB location (git-ignored); runtime DB defaults to <storage.base_dir>/data
-├── logs/                 # Legacy in-repo log dir (git-ignored)
+├── assets/               # In-repo placeholder only (contains just `assets/.gitkeep`); runtime artwork goes to <storage.base_dir>/assets
+├── data/                 # Legacy in-repo DB location (git-ignored, absent from a fresh checkout); runtime DB is <storage.base_dir>/data
+├── logs/                 # Legacy in-repo log dir (git-ignored); nothing writes here — logs go to stderr
+├── scripts/
+│   └── ci-local.sh       # The whole local CI pipeline (see "Verification and Local CI")
+├── Makefile              # Thin wrappers around scripts/ci-local.sh
 ├── docs/                 # Full documentation
 │   ├── README.md
 │   ├── configuration.md
 │   ├── architecture.md
 │   ├── api-integration.md
 │   ├── operations.md
-│   ├── superpowers/
-│   │   ├── plans/
-│   │   │   └── 2026-12-03-comprehensive-movie-catalog-fix.md
-│   │   └── specs/
-│   │       ├── 2026-01-XX-movie-catalog-design.md
-│   │       └── 2026-12-03-comprehensive-movie-catalog-fix-design.md
-│   └── api-integration/  (see api-integration.md)
+│   └── superpowers/
+│       ├── plans/
+│       │   └── 2026-12-03-comprehensive-movie-catalog-fix.md
+│       └── specs/
+│           ├── 2026-01-XX-movie-catalog-design.md
+│           ├── 2026-12-03-comprehensive-movie-catalog-fix-design.md
+│           └── 2026-12-03-provider-cooldown-retry-system-design.md
 ├── internal/
 │   ├── config/           # YAML config loading + validation
 │   ├── db/               # SQLite schema + CRUD + migration (transactions)
@@ -62,7 +62,7 @@ llm_catalog/
 | Rescan only new/changed | Fingerprint stored in `scan_state`. With `fast_scan: true` (default) it is a SHA-256 of `path\|size\|mtime`; with `fast_scan: false` the file content is hashed over SMB |
 | Multiple versions per title | `movie_versions` table, `movies.total_versions` counter |
 | LLM only when deterministic fails | `parser.ParseFilename` confidence < `metadata_confidence_threshold` → ffprobe metadata cross-check → LLM |
-| Strictly sequential LLM | `sync.Mutex` in `llm.Client`; one in-flight request across all providers |
+| Strictly sequential LLM | `sync.Mutex` in `llm.Client` (plus `scanner.llmMu` around the pre-enrichment identify call); one in-flight request across all providers |
 | Provider chain sorted by quality | `EnabledProviders()` sorts `quality_score` descending; disabled providers skipped |
 | Every video analysed, no size cap | `analyzer.AnalyzeVideo` runs ffprobe over a loopback HTTP server with Range support (seeks header bytes only, never a full download) |
 | Per-stream rows | `video_streams`: one row per video/audio/subtitle stream per version |
@@ -71,14 +71,14 @@ llm_catalog/
 | Additional providers: Fanart.tv, Watchmode, Trakt, Simkl | Merged onto a successful TMDB result: artwork, streaming availability, ratings |
 | Assets under `assets/`, **never** git-versioned | `.gitignore` covers `assets/*` (keeps `assets/.gitkeep`); `internal/assets` regenerates them |
 | Configs git-ignored + `.example` templates | `.gitignore` ignores `config.yaml`, `llm.yaml` |
-| Parallel root division | Worker pool + semaphore per division dir |
-| Transaction atomicity | Single SQLite tx for movie+version+subtitles+assets |
+| Concurrency | Bounded worker pool for file processing (`scanner.worker_count`, default 8) plus a listing semaphore (`endpoint.max_concurrent_listings`, default 8). `root_division_depth` only adds extra producer roots to that same pipeline |
+| Transaction atomicity | Three short transactions per file: movie upsert; version insert; then streams + assets + subtitles + `scan_state` together |
 | Cover = original size (4k/8k) | `cover_size: "original"` in config |
 | Processing status tracking | `processing_status` column on `movie_versions` |
 | Enrichment status tracking | `enrichment_status` column on `movies` |
 | Individual movie re-processing | `POST /api/v1/movies/{id}/reprocess` REST endpoint |
 | Full REST API | Gin Gonic over cleartext HTTP/2 (h2c), 12 routes |
-| Frame extraction | ffmpeg reads the film through the same loopback Range server — no download, no size guard |
+| Frame extraction | ffmpeg reads the film through the same loopback Range server — no download, no size guard. It samples a bounded opening window (10 frames inside the first ≤120 s of runtime) |
 
 ## Historical Scan Snapshot (2026-12-02)
 
@@ -251,7 +251,7 @@ no entry point can run Go with the default root-filesystem cache. See
 
 | Command | Wrapper | What it does |
 | --- | --- | --- |
-| `scan` | `./catalog-scan scan` | Walks every enabled endpoint and processes every video file it finds. `config.yaml`, the DB, migrations and provider-state tables must already be valid; it does **not** skip already-complete files |
+| `scan` | `./catalog-scan scan` | Walks every enabled endpoint and processes every video file it finds. It opens/creates and migrates the database and the provider-state tables itself; it does **not** skip already-complete files |
 | `rescan` | `./catalog-scan rescan` | Same walk, but skips a file whose fingerprint matches `scan_state` **and** whose version is `processing_status = 'complete'`. Also skips fingerprints already catalogued complete elsewhere |
 | `reset-db` | `./catalog-scan reset-db` | Deletes all rows from all ten tables in one transaction (child tables first). Files under `assets/` are left on disk |
 | `status` | `./catalog-scan status` | Prints movie count, version count, configured endpoint count and one line per endpoint. No DB writes |
@@ -274,7 +274,7 @@ Every video file that is processed is analysed — there is no size limit on ana
 
 If ffprobe fails, the failure is logged as a warning and the movie is still catalogued — the version row simply has no analysis fields.
 
-There is no size limit, for analysis or for frames. Both path go through the loopback Range server, so nothing is downloaded or buffered in full. Frame extraction is skipped only when `assets.generate_video_thumbnails` is false or `ffmpeg` is not on `PATH`.
+There is no size limit, for analysis or for frames. Both paths go through the loopback Range server, so nothing is downloaded or buffered in full. Frame extraction does not read the whole runtime, though: the sampler is clamped to an opening window of at most 120 s (10 frames), so a two-hour film costs the same as a ten-minute one. Frames are skipped only when `assets.generate_video_thumbnails` is false or `ffmpeg` is not on `PATH`.
 
 ## API Endpoints (Phase 2 — Gin Gonic over h2c HTTP/2)
 
@@ -301,6 +301,8 @@ There is no size limit, for analysis or for frames. Both path go through the loo
    - On success, the following are merged onto the same record: **Watchmode** (streaming providers, release date, runtime, rating), **Trakt.tv** (rating, longer plot, genres, cast), **Simkl** (rating, plot, genres, cast), **Fanart.tv** (logo, clearart, discart). Each merge is skipped while its provider is in cooldown or `auth_failed`.
 2. **OMDB** (stage 2) — fallback when TMDB is unavailable or its result fails validation. Looks up by IMDb ID first, then title + year.
 3. **LLM** (stage 3) — fallback when stages 1–2 both fail **and** the filename parse confidence is below `scanner.metadata_confidence_threshold`.
+
+The LLM is also reachable from the scanner *before* this chain: when the filename parse confidence is below the threshold, the scanner runs the ffprobe tag cross-check, and if that also falls short it asks the LLM for a title first and then calls `Enrich` with the LLM's answer. For a well-parsed filename no LLM call is made at all.
 
 ### API Keys
 
@@ -371,11 +373,13 @@ Score ranges and local file existence are **not** validated. There is no version
 These are behaviours the code does not implement today, listed so the docs do not overpromise:
 
 - `scan_logs` is never written. `db.LogScanEvent` exists but has no callers, so there is no per-endpoint scan history in the DB.
-- `logging.*` in `config.yaml` is unused: both binaries log through the default `slog` handler to stderr, with no file output or rotation.
+- `logging.*` in `config.yaml` is unused: both binaries log through the default `slog` handler to stderr, with no file output or rotation. `logging.level` and `logging.format` are not applied either; only `logging.output` affects the *resolved* path.
 - `rescan.full_rescan_hours`, `rescan.detect_changes`, `rescan.state_file` and `scanner.skip_unchanged` are parsed but not enforced; the `scan_state` table is the only change-detection state.
 - The `opencv` config section is parsed but unused. The pre-LLM cross-check (`opencvCrossCheck`) reads ffprobe `format_tags`; it does not load OpenCV or sample frames.
 - `config.llm.timeout_seconds` and `config.llm.max_retries` are ignored by the LLM client, which uses `llm.yaml` `execution.*` instead.
-- Only `smb://` roots scan. `type: ftp | nfs | https | webdav` is accepted by the config parser and then rejected by the scanner.
+- Only `smb://` roots scan. `type: ftp | nfs | https | webdav` is accepted by the config parser and then rejected by the scanner; the `type` value itself is informational and only the `root` prefix is checked.
+- `scanner.hash_algorithm` is parsed but never read: the content hash (used only when `fast_scan: false`) is always SHA-256.
+- `endpoint.port` is parsed but never read: the port comes from the `smb://host:port/share` root URL and defaults to 445.
 - `GET /api/v1/stats` reports `api_keys_configured` as a hardcoded `4`, not a real count.
 - There is no resume-after-interruption; a failed endpoint restarts its walk on the next run.
 - Cover download validates JPEG magic bytes and a 1 KB floor only — no pixel-dimension check and no perceptual-hash dedup.

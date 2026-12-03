@@ -574,6 +574,18 @@ func DeleteOrphanMovies(database *sql.DB) (int64, error) {
 	return removed, nil
 }
 
+// UpdateProcessingStatusTx sets processing_status for a version inside a transaction.
+func UpdateProcessingStatusTx(tx *sql.Tx, versionID int64, status string) error {
+	_, err := tx.Exec(
+		`UPDATE movie_versions SET processing_status = ?, updated_at = ? WHERE id = ?`,
+		status, now(), versionID,
+	)
+	if err != nil {
+		return fmt.Errorf("update processing status for version %d: %w", versionID, err)
+	}
+	return nil
+}
+
 // RefreshTotalVersionsTx recomputes movies.total_versions from the version table.
 //
 // A counter incremented on every upsert drifts as soon as a file is re-processed,

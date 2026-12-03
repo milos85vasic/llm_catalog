@@ -5,11 +5,17 @@
 # Usage:
 #   ./catalog-scan scan              # Scan endpoints and populate DB
 #   ./catalog-scan rescan            # Efficient rescan (new/changed only)
-#   ./catalog-scan reset-db          # Delete DB and start over
+#   ./catalog-scan reset-db          # Empty every catalogue table
 #   ./catalog-scan status            # Show catalogue summary
+#   ./catalog-scan paths             # Print resolved storage paths
+#   ./catalog-scan version           # Show binary version
 #   ./catalog-scan --help            # Show help
+#   ./catalog-scan --rebuild [cmd]   # Force a rebuild, then run [cmd]
 #
-# All arguments after the command are forwarded to the Go binary.
+# Every command the Go binary implements is reachable from here: scan, rescan,
+# reset-db, status, paths, version. Arguments after the command are forwarded
+# verbatim, and the binary's exit code becomes the wrapper's exit code (the
+# command is exec'd, so signals such as ^C reach the binary directly).
 
 set -euo pipefail
 
@@ -17,48 +23,65 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BINARY="${SCRIPT_DIR}/catalog"
 
+build() {
+  echo "==> Building Go binary..." >&2
+  ( cd "${SCRIPT_DIR}" && go build -o catalog ./cmd/catalog )
+}
+
+# --rebuild forces a rebuild (a stale ./catalog silently ignores Go changes).
+if [[ "${1:-}" == "--rebuild" ]]; then
+  build
+  shift
+fi
+
 # Build the binary if it doesn't exist
 if [[ ! -x "${BINARY}" ]]; then
-  echo "==> Building Go binary..."
-  (cd "${SCRIPT_DIR}" && go build -o catalog ./cmd/catalog)
+  build
 fi
+
+print_help() {
+  cat <<'EOF'
+Movie Catalog Utility — bash wrapper
+
+Usage: ./catalog-scan <command> [args...]
+       ./catalog-scan --rebuild [command] [args...]
+
+Commands:
+  scan        Scan endpoints and populate the catalogue database
+  rescan      Efficient rescan — process only new/changed titles
+  reset-db    Empty every catalogue table and start over
+  status      Show catalogue summary (movies, versions, endpoints)
+  paths       Print resolved storage paths as CATALOG_* KEY=value lines
+  version     Show binary version
+  help        Show this help message
+
+All arguments after the command are forwarded to the Go binary.
+The wrapper exits with the binary's exit code. --rebuild recompiles ./catalog
+first, which you need after changing any Go source (the wrapper only builds
+when the binary is missing).
+EOF
+}
 
 CMD="${1:-help}"
 shift || true
 
 case "${CMD}" in
-  scan)
-    echo "==> Scanning endpoints for movies..."
-    "${BINARY}" scan "$@"
-    ;;
-  rescan)
-    echo "==> Rescanning endpoints (new/changed titles only)..."
-    "${BINARY}" rescan "$@"
-    ;;
-  reset-db)
-    echo "==> Resetting database..."
-    "${BINARY}" reset-db "$@"
-    ;;
-  status)
-    "${BINARY}" status "$@"
-    ;;
-  version)
-    "${BINARY}" version "$@"
+  scan|rescan|reset-db|status|paths|version)
+    # Intercept help flags: the Go binary has no flag parser, so forwarding
+    # `scan --help` would actually start a scan.
+    if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+      print_help
+      exit 0
+    fi
+    case "${CMD}" in
+      scan)      echo "==> Scanning endpoints for movies..." >&2 ;;
+      rescan)    echo "==> Rescanning endpoints (new/changed titles only)..." >&2 ;;
+      reset-db)  echo "==> Resetting database..." >&2 ;;
+    esac
+    exec "${BINARY}" "${CMD}" "$@"
     ;;
   help|--help|-h|"")
-    echo "Movie Catalog Utility — bash wrapper"
-    echo ""
-    echo "Usage: ./catalog-scan <command> [args]"
-    echo ""
-    echo "Commands:"
-    echo "  scan        Scan endpoints and populate the catalogue database"
-    echo "  rescan      Efficient rescan — process only new/changed titles"
-    echo "  reset-db    Delete the database and start over with an empty catalogue"
-    echo "  status      Show catalogue summary (movies, versions, endpoints)"
-    echo "  version     Show binary version"
-    echo "  help        Show this help message"
-    echo ""
-    echo "All arguments after the command are forwarded to the Go binary."
+    print_help
     ;;
   *)
     echo "Unknown command: ${CMD}" >&2

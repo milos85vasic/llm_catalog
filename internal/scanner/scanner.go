@@ -730,8 +730,12 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		ThumbnailLowPath:  thumbLow,
 		ThumbnailHighPath: thumbHigh,
 		FramePaths:        strings.Join(framePaths, ","),
-		Fingerprint:       fingerprint,
-		ProcessingStatus:  "complete",
+		Fingerprint: fingerprint,
+		// Deliberately not "complete": the version row is created before its
+		// streams, assets and subtitles are written, so claiming completion here
+		// leaves a half-built version that a rescan would then skip forever once
+		// a later stage failed. Phase 3 flips this to complete.
+		ProcessingStatus: "pending",
 	}
 
 	// Merge deterministic ffprobe analysis into the version row.
@@ -835,6 +839,12 @@ func (s *Scanner) processVideoFile(ctx context.Context, ep config.Endpoint, shar
 		// total_versions is derived, never incremented, so rescans cannot drift.
 		if err := db.RefreshTotalVersionsTx(tx, movieID); err != nil {
 			return fmt.Errorf("refresh total_versions: %w", err)
+		}
+
+		// Only now is the version genuinely complete: streams, assets, subtitles
+		// and scan state are all committed in this same transaction.
+		if err := db.UpdateProcessingStatusTx(tx, versionID, "complete"); err != nil {
+			return fmt.Errorf("mark version complete: %w", err)
 		}
 
 		return nil

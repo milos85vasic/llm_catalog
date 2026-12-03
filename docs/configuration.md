@@ -19,15 +19,15 @@ One or more endpoints to scan. All **enabled** endpoints are merged into a singl
 |-------|------|-------------|
 | id | string | Unique endpoint identifier (stored as `movie_versions.endpoint_id`) |
 | name | string | Human-readable name |
-| type | string | Protocol label. `smv` (SMB) is the only value that works — the scanner rejects any root that does not begin with `smb://` |
+| type | string | Informational protocol label — write `smb`. It is never matched: the scanner only checks that `root` begins with `smb://` and rejects anything else |
 | root | string | Root to scan recursively, e.g. `smb://host/share/path` |
 | username | string | Auth username |
 | password | string | Auth password (set in local `config.yaml` — never commit it) |
 | domain | string | SMB domain (may be empty) |
 | workgroup | string | SMB workgroup (may be empty) |
-| port | int | SMB port (default 445) |
-| timeout_seconds | int | Operation timeout |
-| max_concurrent_listings | int | Parallel directory listings |
+| port | int | Parsed but unused — the port comes from the `smb://host:port/share` root URL and defaults to 445 |
+| timeout_seconds | int | SMB operation timeout. Defaults to 30 s when unset or 0 |
+| max_concurrent_listings | int | Parallel directory listings per endpoint. Defaults to 8 when unset or <= 0 |
 | enabled | bool | Whether this endpoint is scanned. The zero value is `false`, so set it explicitly |
 | retry_count | int | SMB dial and share-mount attempts per endpoint. Defaults to 3 when unset or <= 0 |
 | retry_delay_seconds | int | Fixed sleep between retry attempts. Defaults to 5 when unset or <= 0 |
@@ -63,7 +63,7 @@ Behaviour details:
 - Relative paths resolve against the **current working directory** and are then made absolute, so a later `chdir` cannot relocate storage behind your back.
 - A leading `~` expands to `$HOME`.
 - `validate()` resolves and defaults these paths but **creates nothing** — the DB and asset layers create directories.
-- `validate()` logs a warning (it does not fail) when a path resolves to `/`, under `/tmp`, or under a system directory such as `/usr`, `/etc`, `/var/lib`. Warnings are also exposed on `Config.Warnings`.
+- `validate()` logs a warning (it does not fail) when a path resolves to `/`, under `/tmp`, or under one of `/usr`, `/etc`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/sys`, `/proc`, `/boot`, `/dev`, `/run`, `/srv`, `/opt`. Warnings are also exposed on `Config.Warnings`. `/var` and `/var/lib` are **not** in that list, so they warn only by operator judgement — do not point storage there.
 - The resolved values are mirrored back into the `storage` struct, so the effective config is inspectable from `storage` alone.
 - To see what a given `config.yaml` actually resolves to, run `./catalog paths` — it prints the resolved database, assets, temp, logs, state and base locations as `KEY=value` lines. See [operations.md — Resolving storage paths](operations.md#resolving-storage-paths-catalog-paths).
 
@@ -81,8 +81,8 @@ storage:
 |-------|------|-------------|
 | path | string | SQLite DB file path. Leave empty to use `<storage.base_dir>/data/movie_catalog.sqlite`; a non-empty value (other than the legacy `./data/movie_catalog.sqlite`) overrides the storage section |
 | wal_mode | bool | Parsed but **unused**: `db.Open` always opens the database with `journal_mode(WAL)`. Set the journal behaviour outside the config if you ever need to change it |
-| max_open_connections | int | SQLite connection limit |
-| max_idle_connections | int | Idle connection limit |
+| max_open_connections | int | Parsed but **unused** — `db.Open` hardcodes a pool of 4 connections |
+| max_idle_connections | int | Parsed but **unused** — `db.Open` hardcodes 4 idle connections |
 
 ### assets
 
@@ -106,10 +106,10 @@ Frame extraction does **not** require downloading the file: ffmpeg reads it thro
 
 | Field | Type | Description |
 |-------|------|-------------|
-| worker_count | int | Parallel scanner workers. Defaults to 8 when unset or <= 0 |
+| worker_count | int | Per-file worker-pool size, one pool per endpoint. `validate()` sets it to 8 when unset or <= 0, so the `min(8, NumCPU)` fallback inside `scanWorkerCount` only applies when the config was never validated (unit tests) |
 | root_division_depth | int | Directory depth at which to divide roots among workers |
 | skip_unchanged | bool | Skip unchanged files on rescan (parsed; change detection is driven by the `scan_state` table) |
-| hash_algorithm | string | `none`, `md5`, `sha1`, `sha256`. Defaults to `sha256` |
+| hash_algorithm | string | Parsed but **unused**: the content hash (computed only when `fast_scan: false`) is always SHA-256 | |
 | fast_scan | bool | Skip the content hash. The fingerprint becomes a local SHA-256 of `path\|size\|mtime`, so the file is never read over SMB just to hash it |
 | video_extensions | list | Video file extensions to detect |
 | subtitle_extensions | list | Subtitle file extensions to detect |
@@ -212,8 +212,8 @@ Parsed but not consumed by the current scanner. The "deterministic cross-check" 
 
 | Field | Type | Description |
 |-------|------|-------------|
-| level | string | `debug`, `info`, `warn`, `error` |
-| format | string | `text`, `json` |
+| level | string | Parsed, unused — nothing installs a filtering handler |
+| format | string | Parsed, unused — `slog`'s default text handler is used |
 | output | string | Log file path |
 | rotate_max_size_mb | int | Max log size before rotation |
 | rotate_max_backups | int | Max rotated log files |
@@ -285,4 +285,8 @@ execution:
 - A top-level `deepseek:` block (rate limits, supported model list, `vision_support`, and so on) may appear in a local `llm.yaml`, but `llm.LLMConfig` parses only `providers:` and `execution:`. Extra keys are read by nothing today.
 - `config.LLM` (`sequential`, `max_concurrent`, `timeout_seconds`, `max_retries`) and the whole `config.OpenCV` section are parsed but not consumed. The ffprobe tag cross-check stands in for the intended OpenCV frame check.
 - `scanner.skip_unchanged`, `rescan.full_rescan_hours`, `rescan.detect_changes` and `rescan.state_file` are parsed but not enforced by the current code paths; change detection always uses the `scan_state` table. `rescan.state_file` / `storage.state_file` only affect the resolved path, which nothing writes to yet. Likewise `database.wal_mode` is unused because WAL is unconditional.
-- `endpoint.type`, `endpoint.port`, `endpoint.timeout_seconds` and `endpoint.max_concurrent_listings` are accepted but SMB roots are the only supported transport, so only `smb://` roots scan successfully.
+- `endpoint.max_concurrent_listings` **is** live (it bounds concurrent directory listings, default 8). What is not live on the endpoint block: `type` is informational, `port` is ignored in favour of the port in the `root` URL, and only `smb://` roots scan successfully — FTP/NFS/HTTPS/WebDAV remain future work.
+- `scanner.hash_algorithm` is parsed and defaulted to `sha256`, but nothing reads it: `computeFingerprint` always hashes with SHA-256.
+- `database.max_open_connections` / `database.max_idle_connections` are parsed but unused; `db.Open` hardcodes a 4/4 pool.
+- `logging.level`, `logging.format`, `logging.rotate_max_size_mb` and `logging.rotate_max_backups` are parsed but unused. Only `logging.output` has an effect — and only on the resolved path that `storage.logs_dir` is derived from, not on where records go (stderr).
+- There is no `restart-after-config-change` behaviour: every command re-reads `config.yaml` from the working directory, so a long-running scan keeps the config it started with.

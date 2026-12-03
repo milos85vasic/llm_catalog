@@ -423,3 +423,78 @@ func TestNullableColumns_DoNotBreakScans(t *testing.T) {
 		t.Fatalf("subtitles by movie = %d, want 1", len(subs))
 	}
 }
+
+// TestProcessingStatus_OnlyCompleteAfterPhase3 guards a real bug found on a live
+// library: the version row was written with processing_status='complete' before
+// its streams and assets were inserted. When the later transaction failed, the
+// result was a "complete" version with metadata but zero streams — and the
+// rescan logic then skipped it forever because it looked finished. 31 versions in
+// one scan were left in exactly that state.
+func TestProcessingStatus_OnlyCompleteAfterPhase3(t *testing.T) {
+	database, err := Open(filepath.Join(t.TempDir(), "status.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+	if err := Migrate(database); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	tx, err := database.Begin()
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	movieID, err := UpsertMovieTx(tx, MovieRow{CanonicalTitle: "Half Built", Year: 2024})
+	if err != nil {
+		t.Fatalf("UpsertMovieTx: %v", err)
+	}
+
+	const filePath = "/Филмови/Half/movie.mkv"
+	// Phase 2 state: the version exists but nothing else has been written yet.
+	versionID, err := InsertVersionTx(tx, VersionRow{
+		MovieID:          movieID,
+		EndpointID:       "synology-home",
+		DirectoryPath:    "/Филмови/Half",
+		FilePath:         filePath,
+		RemoteURL:        "smb://host/share/movie.mkv",
+		Quality:          "1080p",
+		Fingerprint:      "fp-half",
+		ProcessingStatus: "pending",
+	})
+	if err != nil {
+		t.Fatalf("InsertVersionTx: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	// An interrupted run leaves 'pending', which is what makes the next scan
+	// re-process the file instead of trusting it.
+	status, err := GetProcessingStatus(database, filePath)
+	if err != nil {
+		t.Fatalf("GetProcessingStatus: %v", err)
+	}
+	if status != "pending" {
+		t.Errorf("status = %q, want pending before phase 3 completes", status)
+	}
+
+	// Phase 3 flips it inside the same transaction as the streams and assets.
+	tx, err = database.Begin()
+	if err != nil {
+		t.Fatalf("Begin phase 3: %v", err)
+	}
+	if err := UpdateProcessingStatusTx(tx, versionID, "complete"); err != nil {
+		t.Fatalf("UpdateProcessingStatusTx: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit phase 3: %v", err)
+	}
+
+	status, err = GetProcessingStatus(database, filePath)
+	if err != nil {
+		t.Fatalf("GetProcessingStatus after complete: %v", err)
+	}
+	if status != "complete" {
+		t.Errorf("status = %q, want complete", status)
+	}
+}

@@ -2,13 +2,13 @@
 
 ## Overview
 
-The Movie Catalog Utility is a single Go binary (`catalog`) driven by a bash wrapper (`catalog-scan`). It scans SMB (SMV) network shares recursively, analyses every video with ffprobe, detects movies, enriches metadata via TMDB/OMDB plus a set of merge providers, generates thumbnails, and persists to SQLite.
+The Movie Catalog Utility is a single Go binary (`catalog`) driven by a bash wrapper (`catalog-scan`). It scans SMB network shares recursively, analyses every video with ffprobe, detects movies, enriches metadata via TMDB/OMDB plus a set of merge providers, generates thumbnails, and persists to SQLite.
 
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
-| `cmd/catalog` | CLI entry point, command dispatch (`scan`, `rescan`, `reset-db`, `status`, `version`) |
+| `cmd/catalog` | CLI entry point, command dispatch (`scan`, `rescan`, `reset-db`, `status`, `paths`, `version`) |
 | `cmd/api-gin` | Canonical REST API server (Gin Gonic over h2c HTTP/2), `/api/v1/*` |
 | `cmd/api` | Legacy `net/http` server, `/api/*` without the `v1` prefix, on-demand cover resizing |
 | `internal/config` | Loads `config.yaml`, validates, exposes config structs |
@@ -24,11 +24,13 @@ The Movie Catalog Utility is a single Go binary (`catalog`) driven by a bash wra
 
 ## Concurrency & Race-Condition Safety
 
-- **Worker pool:** `scanner.worker_count` goroutines, each assigned a directory subtree divided at `root_division_depth`.
-- **Root division:** The root is split into N chunks by walking to `root_division_depth`, then each chunk is assigned to one worker. This avoids re-walking shared prefixes.
-- **Database access:** SQLite with WAL mode; a single writer connection with mutex-protected writes. All mutations go through serialized transactions.
-- **Scan state:** Per-directory fingerprints (path + size + mtime + hash) stored in `scan_state`. Updated atomically per directory.
-- **Rate limiting:** Token-bucket limiter per API (TMDB/OMDB) to respect `rate_limit_per_second`.
+- **Worker pool:** one bounded producer/consumer pipeline per endpoint (`runWorkerPool`). The producer walks directories breadth-first and emits video files; `scanner.worker_count` consumers (default 8) run the per-file pipeline. Endpoints themselves run concurrently, one goroutine each.
+- **Root division:** `root_division_depth` (default 1 when unset) collects the directories at that depth and passes them to the producer as extra walk roots, so overlapping or duplicated subtrees are visited once (`dedupePaths` + a `visited` set). It does not pin a subtree to a specific worker.
+- **Listing parallelism:** directory listings in one level run under a semaphore of `endpoint.max_concurrent_listings` (default 8); each level is joined before descending, so memory is proportional to a single level rather than the whole tree.
+- **Database access:** SQLite with WAL mode via `db.Open` (a pool of 4 connections, `busy_timeout=10000`, `synchronous=NORMAL`, foreign keys on). Every write goes through `withWriteTx`, which holds `s.dbMu` for the whole transaction, so writes are serialised even though reads share the pool.
+- **Write transactions per file:** three short ones — (1) movie upsert, (2) version insert, (3) streams + assets + subtitles/matches + `scan_state` + derived `total_versions`. Asset generation (cover download, ffmpeg) deliberately runs *outside* any transaction. A run interrupted between (1) and (2) leaves a version-less movie; the next `Scan` reclaims those with `db.DeleteOrphanMovies`.
+- **Scan state:** one fingerprint row per **file** (`directory_path`, `file_path`, `fingerprint`, `scanned_at`) in the `scan_state` table, upserted inside transaction (3).
+- **Rate limiting:** token-bucket limiter per API client to respect `rate_limit_per_second`.
 - **LLM execution:** Strictly sequential — a `sync.Mutex` in `llm.Client` guards the whole `IdentifyMovie` call, so one provider request is in flight at a time. Fallback moves down the quality-ordered chain.
 
 ## Video Analysis Pipeline
@@ -49,7 +51,15 @@ A probe failure is logged at `WARN` and the movie is still catalogued; the versi
 
 ### No size guard, for analysis or frames
 
-The same loopback range server (`analyzer.ServeMedia`) feeds both ffprobe and ffmpeg. Frames are extracted with `ffmpeg -i <loopback URL> -vf fps=1/<frame_sample_interval_seconds> -frames:v 10`, so neither path downloads or buffers the whole file and neither needs a size threshold. Frame extraction is skipped only when `assets.generate_video_thumbnails` is false or `ffmpeg` is missing from `PATH`.
+The same loopback range server (`analyzer.ServeMedia`) feeds both ffprobe and ffmpeg, so neither path downloads or buffers the whole file and neither needs a size threshold. Frame extraction is intentionally *not* spread over the whole runtime: `samplePlan` emits at most 10 frames from an opening window clamped to 120 s (`frameSampleMaxFrames` / `frameSampleMaxWindowSeconds`), and the ffmpeg call is
+
+```
+ffmpeg -y -probesize <frameProbeSizeBytes> -analyzeduration <frameAnalyzeDurationUS> \
+       -i <loopback URL> -t <windowSeconds> -an -sn \
+       -vf fps=<frames>/<windowSeconds> -frames:v <frames> <pattern>
+```
+
+so the bytes read stay bounded no matter how long the film is. Frame extraction is skipped only when `assets.generate_video_thumbnails` is false or `ffmpeg` is missing from `PATH`.
 
 ### Quality scoring
 
@@ -88,7 +98,7 @@ On rescan:
 
 ## Database Schema
 
-The live schema lives in `internal/db/schema.go` (`Migrate`) plus `provider_state.go` (`EnsureTables`). Ten tables:
+The live schema lives in `internal/db/schema.go` (the `Schema` DDL constant) and is applied by `db.Migrate` in `internal/db/queries.go`; `provider_state.go` adds its tables via `EnsureTables`. `Migrate` also dedupes `assets` before creating the `UNIQUE (version_id, path)` index (`idx_assets_version_path`), which cannot live in the DDL because older databases already contain duplicate rows. Ten tables:
 
 | Table | Purpose |
 | --- | --- |
@@ -197,7 +207,7 @@ subtitle_version_matches (
 assets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   version_id INTEGER NOT NULL REFERENCES movie_versions(id),
-  type TEXT NOT NULL,             -- cover | thumbnail-low | thumbnail-high | frame
+  type TEXT NOT NULL,             -- cover | thumbnail_low | thumbnail_high | frame
   path TEXT NOT NULL, width INTEGER, height INTEGER, file_size INTEGER, sha256 TEXT,
   created_at TEXT NOT NULL
 );
@@ -261,12 +271,12 @@ See [configuration.md](configuration.md#llmyaml) for the LLM chain and [api-inte
 
 ## LLM Gating
 
-LLM is invoked **only** when all three hold:
-1. `parser.ParseFilename` confidence is below `scanner.metadata_confidence_threshold`, AND
-2. the ffprobe tag cross-check (`opencvCrossCheck`, which reads `format_tags=title`/`comment`) does not reach that threshold either, AND
-3. TMDB and OMDB both failed to produce a validated movie.
+There are **two** LLM entry points, and only the second is the fallback stage of the enrichment chain.
 
-When invoked, `llm.Client.IdentifyMovie` walks the enabled providers in `quality_score` descending order, one request at a time, skipping any provider in cooldown or `auth_failed`. A result whose confidence is below `fallback_below_quality_score/100` is rejected and the next provider is tried.
+1. **Scanner identification (before enrichment).** `processVideoFile` only reaches it when `parser.ParseFilename` confidence is below `scanner.metadata_confidence_threshold` *and* the ffprobe tag cross-check (`opencvCrossCheck`, which reads `format_tags=title`/`comment`) does not reach that threshold either. The scanner then calls `llm.Client.IdentifyMovie` under `scanner.llmMu` and passes the returned title/year to `Enricher.Enrich`. Note that `opencvCrossCheck` invokes ffprobe on the share-relative path rather than the loopback URL, so on an SMB-only library it normally finds no tags and the LLM branch is taken.
+2. **Enricher stage 3 (after TMDB and OMDB).** `Enrich` asks the LLM only when stages 1–2 produced no `validateMovie`-passing result **and** the `parsed.Confidence` it was called with is below `metadata_confidence_threshold`. A filename that cleared the threshold never triggers it.
+
+Either way `llm.Client.IdentifyMovie` walks the enabled providers in `quality_score` descending order, one request at a time, skipping any provider in cooldown or `auth_failed`. A result whose confidence is below `fallback_below_quality_score/100` is rejected and the next provider is tried.
 
 ## Assets
 
@@ -279,6 +289,19 @@ All persistent locations — catalogue DB, asset tree, logs, rescan state, and s
 Each `movie_versions` row stores `remote_url` — the endpoint root + path — enabling direct access to each version from its original location.
 
 Only `smb://` roots are supported. The scanner rejects any other root with `unsupported endpoint type %q: only smb:// roots supported in Phase 1`, so the `type` field is informational today.
+
+## Known gaps / non-claims
+
+Behaviours this document deliberately does not claim:
+
+- `scan_logs` is never written (`db.LogScanEvent` has no callers), so "one row per endpoint event" does not happen today.
+- `movies.origin_country` exists in the schema but no query populates it, and `GET /api/v1/movies/{id}` does not select it, so it is always empty in responses.
+- `storage.state_file` / `rescan.state_file` are resolved but never written; change detection reads the `scan_state` table only.
+- `scanner.hash_algorithm` is parsed but unused — the content fingerprint hash is always SHA-256.
+- `database.max_open_connections` / `max_idle_connections` are parsed but unused; `db.Open` hardcodes a pool of 4.
+- Frame sampling covers an opening window only (≤120 s), not the whole runtime. It is a contact sheet, not full-film coverage.
+- Only `smb://` roots scan. FTP/NFS/HTTPS/WebDAV endpoints are future work.
+- Phase 2 clients (anything reading the DB or API) do not exist in this repository.
 
 ## Phases
 

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -677,4 +678,48 @@ func TestAnalyzeVideoFrom_ServesRealVideoOverHTTP(t *testing.T) {
 	// The server must be gone as soon as AnalyzeVideoFrom returns; a leaked
 	// listener here would survive the whole crawler run.
 	// (Reachability of the same port is asserted via the stop test above.)
+}
+
+// TestCalculateQuality_Letterboxed1080p is the regression test for a labelling
+// bug found on a real library: a 2.39:1 1080p release is 1920x800..816, and the
+// old classifier required height >= 1080, so the majority of the library was
+// mislabelled "720p WEB-DL" despite being full 1080p width.
+func TestCalculateQuality_Letterboxed1080p(t *testing.T) {
+	cases := []struct {
+		name   string
+		width  int
+		height int
+		want   string
+	}{
+		{"2.39:1 1080p", 1920, 800, "1080p"},
+		{"2.40:1 1080p", 1920, 804, "1080p"},
+		{"1.85:1 1080p", 1920, 1036, "1080p"},
+		{"slightly cropped 1080p", 1904, 1072, "1080p"},
+		{"scope 4K", 3840, 1600, "4K"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			video := &StreamInfo{Width: tc.width, Height: tc.height, CodecName: "hevc"}
+			label, score := CalculateQuality(video, nil)
+
+			if tc.want == "1080p" && !strings.HasPrefix(label, "1080p") {
+				t.Errorf("%dx%d labelled %q, want a 1080p label", tc.width, tc.height, label)
+			}
+			if tc.want == "4K" && !strings.HasPrefix(label, "4K") {
+				t.Errorf("%dx%d labelled %q, want a 4K label", tc.width, tc.height, label)
+			}
+			// A 1080p release must score at least the 1080p tier (70) plus the
+			// codec bonus, and strictly more than a 720p file would.
+			if tc.want == "1080p" && score < 70 {
+				t.Errorf("%dx%d scored %d, want >= 70 for the 1080p tier", tc.width, tc.height, score)
+			}
+		})
+	}
+
+	// Sanity: a genuine 720p file must still be labelled 720p.
+	label, _ := CalculateQuality(&StreamInfo{Width: 1280, Height: 688, CodecName: "h264"}, nil)
+	if !strings.HasPrefix(label, "720p") {
+		t.Errorf("1280x688 labelled %q, want a 720p label", label)
+	}
 }
