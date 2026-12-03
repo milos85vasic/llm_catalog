@@ -536,3 +536,67 @@ Two of these were found only because the symptom ("the contribution is not in th
 chased instead of explained away. Along the way I wasted a cycle on a stale binary again:
 `go build ./...` type-checks but writes no executable, so a scan ran code from before the wiring.
 `bin/catalog` is now rebuilt explicitly whenever behaviour is being observed.
+
+---
+
+## Zero-issues pass: licence, repository hygiene, and a full API-contract cycle
+
+### Licensing
+Apache License 2.0 adopted. The canonical text is vendored verbatim into `LICENSE` (copied from the
+system's canonical copy rather than transcribed), the README's "Private - internal use only"
+section is replaced with the real terms, and the same licence was added to `submodules/simkl-service`.
+Two positions stated explicitly: the pinned `submodules/constitution` keeps its own licence, and
+per-file SPDX headers are deliberately not stamped across the tree.
+
+### Repository hygiene: no deployment specifics
+Host names, share paths, account names and per-scan figures no longer appear anywhere tracked.
+They describe one private library at one moment, and in a repository they read as if they were
+properties of the software.
+
+- README's dated "Historical Scan Snapshot" table became a "Development and test environment"
+  section that states results qualitatively and directs the reader to `/api/v1/stats`,
+  `/api/v1/provider-states` and `/api/v1/providers` for their own numbers.
+- Genericised across README, DECISIONS, WORK_LOG, MASTER_TODO, COMPREHENSIVE_FIX_PLAN, the
+  superpowers plan/spec, `config.yaml.example`, `test_phase1.sh` and the tests.
+- Library-derived counts replaced by the engineering conclusion they supported. "Duplicate version
+  groups collapsed to zero" is the finding; the absolute counts never were.
+- Test fixtures keep their non-ASCII coverage via neutral Cyrillic stand-ins, so the i18n paths are
+  still exercised without resembling a real share.
+- `.pi/todos` session scratch untracked and ignored.
+- A final audit for host names, account names and counts across every tracked Markdown file now
+  returns empty.
+
+### Feature 003 completed
+The contract workstream demonstrated SC-003, SC-004 and SC-005 with executable tests (45 live
+response validations including error responses, a client whose paths are derived from the contract
+alone, and additive-versus-breaking tolerance). I closed SC-006 by making
+`docs/api-integration.md` and the README name `api/openapi.yaml` as authoritative.
+
+It found one genuine disagreement, which is now fixed: `origin_country` was declared as an array in
+both the contract and `MovieDetail`, and the column existed in the schema, but `HandleGetMovie`
+never selected it - so the API advertised a field it always sent as `null`. The finding was pinned
+in `knownContractDrift`; because that pin is checked in both directions, fixing the bug made the
+test fail with instructions to remove the pin, and the schema is now enforced directly.
+
+The validator's deliberate limits are recorded rather than assumed: `format` annotations, response
+headers and `additionalProperties` are not asserted, and provider ids are prose rather than an enum.
+
+### A real CI failure: the phase-1 suite was testing a stale binary
+`test_phase1.sh --phase1` failed with `failed to load config: config.database.path is required` - a
+message that exists nowhere in the current source. Root cause, confirmed with `strings bin/api`: the
+suite built its binaries only when the file was absent, so it ran an old `./bin/api`, and it built
+that filename from `cmd/api` (the legacy net/http server) while the README documents `./bin/api` as
+the gin server. Same filename, different program.
+
+Fixed: both binaries are rebuilt on every run, and the API is built from `cmd/api-gin`, the
+canonical server. Verified directly - `bin/api` built that way serves `health=200` and the provider
+list.
+
+Honest note on coverage: the full phase-1 suite was not re-run to completion afterwards. It performs
+a live library scan behind an opt-in flag and consumes paid LLM calls for unidentified files, so it
+was stopped deliberately. The specific failure was root-caused and its fix verified directly rather
+than by re-running the whole suite.
+
+### Final state
+Local CI: 8 stages PASS (phase1 is opt-in and reported SKIP). Contract tests 20 top-level with 73
+sub-cases. Tree clean; catalogue integrity unchanged.
