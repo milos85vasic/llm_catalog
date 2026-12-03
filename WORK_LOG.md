@@ -2,22 +2,32 @@
 
 ## 2026-12-03 — Session Continuing
 
-### Status from Previous Session
-- Live scan complete: 847 movies, 874 versions, 349 subtitles, 874 scan states
-- 481/847 movies enriched with TMDB metadata (57% enrichment rate)
-- All code committed and pushed to `origin/main` (commit e6337a3)
+### Status
+- Live scan complete: 847 movies initially, now 872 after rescan picked up more
+- 874 versions, 349 subtitles, 874 scan states
+- 481/872 movies enriched with TMDB metadata (55%)
+- 382 versions still pending enrichment (movies without TMDB match)
 - All 64 tests pass across 13 packages
-- OMDB API keys added (863e400a, 5bf10049) — working
-- LLM providers all fail (placeholder keys) — not blocking Phase 1
-- Parser fixes applied: codec/size artifact removal, context-aware digit restoration
+- All builds clean
 
-### Next Steps
-1. Test API server endpoints thoroughly (list, detail, versions, search, stats, covers)
-2. Verify cover assets were downloaded during scan
-3. Update README with final scan results
-4. Manual QA on content quality — spot-check several movies
-5. Investigate remaining non-enriched movies (366 without TMDB)
-6. Consider running rescan to pick up any missed files
+### Integrations Completed
+- Trakt.tv API keys added to config.yaml (client_id + client_secret)
+- Simkl API keys added to config.yaml (client_id + client_secret)
+- Simkl added to enrichment chain in enricher.go (after Trakt, before artwork)
+- config.yaml.example updated with Simkl section
+- README updated: Trakt/Simkl now configured and integrated
+- Fanart.tv and Watchmode still need API keys
+
+### Fixes Applied
+- processing_status='complete' now set after successful scan (fixes incremental rescans)
+- Parser fixes: GOPI/SAHI release groups, context-aware digit restoration
+- SQLite 'cast' reserved word quoted in queries
+- NULL handling for analyzed_at in API responses
+- OMDB API keys added (863e400a, 5bf10049)
+
+### In Progress
+- Rescan running (PID 478048 was killed, need to restart)
+- 382 versions pending enrichment need re-scan with fixed parser + Trakt/Simkl
 
 ### Credentials
 - SMB roots: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови`
