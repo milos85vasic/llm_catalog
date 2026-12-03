@@ -185,3 +185,87 @@ This document records key architectural and implementation decisions made during
 **Rationale**: Prevents hammering rate-limited providers, enables graceful degradation when providers are temporarily unavailable, ensures admin is notified of credential issues, and provides deterministic retry behavior based on provider-specific cooldown defaults (TMDB/OMDB/Fanart.tv/Watchmode/Trakt/Simkl: 1s base; FCM Router LLM: 5s base). Max cooldown capped at 300 seconds (5 minutes) with exponential backoff on consecutive failures.
 
 **Date**: 2026-12-03
+
+## 24. Tiered enrichment acceptance
+
+**Decision**: Accept an enriched result when it has a real title, a plausible year, a
+plot and at least one external identifier (TMDB id OR IMDb id). Use the strict field
+set only to decide `complete` vs `partial`.
+
+**Rationale**: The single strict gate required `TMDBID > 0` plus an original-size TMDB
+poster, cast, genres and runtime — fields no other provider can supply. That made the
+OMDB fallback rung unreachable: every OMDB-only result "failed validation" and was
+discarded, so a TMDB outage could never be covered. Honest partial rows are more
+useful than nothing, and the schema already models partial enrichment.
+
+**Date**: 2026-12-03
+
+## 25. "No match" is a healthy provider response
+
+**Decision**: Distinguish not-found from provider failure with an `errNotFound`
+sentinel. A provider that answers correctly with zero matches is recorded as
+successful. OMDB `Response="False"` payloads are classified: `Movie not found!` and
+`Incorrect IMDb ID.` are not-found; `Invalid API key!` and `Request limit reached!`
+remain failures.
+
+**Rationale**: Recording ordinary misses as failures accumulated
+`consecutive_failures` until the health cooldown tripped, after which unrelated
+titles were enriched with no provider attempt at all. Observed live: TMDB skipped
+for four consecutive films because one obscure title was absent from its database.
+
+**Date**: 2026-12-03
+
+## 26. Terminal vs transient provider faults
+
+**Decision**: `400/401/403/404/412/422` take a 24-hour cooldown (configuration or
+credential faults that cannot self-heal mid-scan). Transient faults keep exponential
+backoff capped at 300s, with the exponent capped at 20 to avoid shift overflow.
+
+**Rationale**: A misconfigured endpoint was being retried on every file. Observed
+live: watchmode 404 / trakt 404 / simkl 412 produced 20-28 consecutive failures each
+while the providers returned nothing. They now fail once and leave the hot path.
+The exponent cap prevents `1 << (n-1)` overflowing negative at n >= 64, which had put
+`cooldown_until` in the past and created a retry storm.
+
+**Date**: 2026-12-03
+
+## 27. Rate limiter bucket of one
+
+**Decision**: Size the token bucket to capacity 1 with one initial token, and hold the
+lock across the pacing `Sleep`.
+
+**Rationale**: `capacity` and the initial token count were both `rate`, so a fresh
+limiter handed out `rate` requests (50 by default) instantly, producing a burst and
+429s at the start of every parallel scan. A burst buys nothing against providers that
+rate-limit. Holding the lock serialises callers so they queue rather than sleeping and
+waking together. Note: the initial hypothesis (the unlock-around-Sleep alone) was
+disproved by a failing test before the real cause was found.
+
+**Date**: 2026-12-03
+
+## 28. Version identity is (movie, file); re-processing replaces
+
+**Decision**: One `movie_versions` row per `(movie_id, file_path)`, enforced by a
+unique index. Phase 2 deletes any existing row for that file plus its dependants
+before inserting; `Migrate` collapses historical duplicates keeping the row that owns
+data.
+
+**Rationale**: Investigation of 13 duplicate groups showed every pair was one
+`pending` row with zero children plus one `complete` row owning everything, with the
+same fingerprint — the signature of an interrupted scan whose phase 2 committed and
+whose phase 3 never ran, then a reprocess that appended instead of replacing. The
+review's re-tag hypothesis did not fit the evidence.
+
+**Date**: 2026-12-03
+
+## 29. Storage defaults to /mnt/DATA7TB
+
+**Decision**: All at-scale storage is operator-configurable and defaults under
+`/mnt/DATA7TB/llm_catalog` (`storage.base_dir`), with explicit component overrides
+winning. Generated artwork and the catalogue database are git-ignored.
+
+**Rationale**: The root filesystem reached 100% (1.8T, <1G free). Nothing large may be
+written there. The repository must also stay free of obtained content, so assets are
+never versioned; only `assets/.gitkeep` is.
+
+**Date**: 2026-12-03

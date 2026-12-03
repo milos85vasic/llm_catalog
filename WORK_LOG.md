@@ -68,3 +68,66 @@
 ### Credentials
 - SMB roots: `smb://synology4.local/data18/Филмови` + `smb://synology2.local/data/Филмови`
 - SMB creds: `reader` / `<REDACTED_SMB_PASSWORD>` (read only)
+
+---
+
+## Cycle: autonomous hardening (2026-12-03, evening)
+
+### Completed — correctness
+- **Poster URL double-prefix (was breaking all cover art).** enrichArtwork stored a
+  fully-qualified URL and posterURL() prefixed it again. 14 logged 404s. Now
+  idempotent; verified live (0 failures, covers download).
+- **analyzed_at/analysis_version never persisted** — neither INSERT listed the
+  columns, so all 886 versions had NULL provenance. Fixed in both insert paths.
+- **One version row per (movie, file).** Root cause of 13 duplicate versions was
+  NOT re-tagging (the review's guess): an interrupted scan left a phase-2 'pending'
+  row with zero children, and reprocessing appended a second row. Now phase 2
+  replaces (children-first delete) and a UNIQUE index enforces it; Migrate collapses
+  historical duplicates keeping the row that owns data. Verified on a DB copy first:
+  13→0 duplicates, children preserved (2426 streams, 10565 assets).
+- **total_versions reconciliation** after collapsing duplicates (13 movies corrected).
+- **Letterboxed 1080p mislabelled 720p** (319 versions) — width-based classification.
+- **Provider-state race** — unguarded SELECT-mutate-UPDATE from all workers; now a
+  mutex + MutateProviderState helper, with 24x8 concurrency proof.
+- **Single cooldown owner** — llm carried a diverged copy with the unguarded
+  1 << (n-1) overflow; it now delegates to db (the corrected copy).
+- **Rate limiter burst** — capacity AND initial tokens were both `rate`, handing out
+  50 requests instantly. Now capacity 1. (First hypothesis — unlock-around-Sleep —
+  was disproved by the new test before the real cause was found.)
+- **rows.Err()** added to all six v1 handler loops; **19 error responses** sanitised
+  via respondInternalError (no more SQL/path leakage).
+- **Arbitrary local file read** via /artwork — confined to the assets root.
+- **Worker panic** on short release dates; **ffmpeg without context**; **API
+  busy_timeout**; **unbounded resize width + cache**.
+- **Disc internals skipped** (BDMV/STREAM chunks no longer become "movies" with
+  year=0); unusable identifications refused.
+
+### Completed — providers
+- **trakt + watchmode now return data** (were 404 on every request: missing /v1
+  prefix, wrong endpoint, invented response fields, missing API-version headers).
+  Verified live: 269 movies enriched by both, 255 with streaming availability.
+- **simkl 412 is an operator credential problem, not a code bug.** The live API
+  answers `{"error":"client_id_failed"}` and the configured simkl.client_id is
+  byte-identical to trakt's. The client now says so explicitly instead of logging a
+  bare "status 412". Action for operator: create a Simkl app at simkl.com.
+
+### Completed — platform
+- Hosted CI removed (operator directive): `.github/` deleted; `scripts/ci-local.sh`
+  + `make ci` run fmt/build/vet/test/shellcheck locally, with GOCACHE/TMPDIR forced
+  onto /mnt/DATA7TB because the root filesystem was at 100%.
+- Storage fully configurable, defaulting to /mnt/DATA7TB/llm_catalog; `catalog paths`
+  prints resolved locations for scripts.
+- Throughput: sequential per-file → bounded worker pool + bounded frame sampling.
+  Measured 2.4 → ~14 movies/min (frame sampling 28.6s/277MB → 6.5s/114MB).
+
+### In Progress
+- Full clean rebuild running (reset + scan of both endpoints) to produce a dataset
+  built entirely by the final code.
+
+### Known gaps / blockers
+- **simkl**: needs a real Simkl app key (operator action). Contained: fails once,
+  takes a long cooldown, contributes nothing, costs nothing.
+- **fcm-router**: points at localhost:19280, not running on this host. DeepSeek
+  (primary) is unaffected.
+- ~12% of films are `partial`: obscure titles genuinely absent from TMDB/OMDB.
+- Phase 2 (clients) not started. FTP/NFS/HTTPS/WebDAV endpoints are future work.
