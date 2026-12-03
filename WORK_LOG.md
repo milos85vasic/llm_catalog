@@ -265,3 +265,55 @@ assets 1.2G, database 18M). No stray catalog/ffmpeg/ffprobe/du/find processes.
 - `internal/config` has no plugin/socket key; adding one is a prerequisite for the
   out-of-tree path the protocol was built for.
 
+
+---
+
+## Cycle: provider architecture delivered and verified (2026-12-03, late)
+
+### Built
+SpecKit 1.0.7 + SuperSpec v1.0.2 (constitution → specify → plan → tasks → implement),
+`pkg/provider` contracts + registry, `internal/providers` adapters for all seven
+integrations, `pkg/plugin` out-of-process protocol with a conformance suite,
+`pkg/sdk`, `internal/providerruntime` wiring, provider API endpoints, and a local Simkl
+fixture (`tools/simklfixture` + `cmd/devsimkl` + compose profile).
+
+### Verified (fresh commands, not intent)
+- `./scripts/ci-local.sh` → **RESULT: PASS** (fmt, build, vet, test, shellcheck)
+- `go test -race` clean across pkg/provider, pkg/plugin, pkg/sdk, internal/providers,
+  internal/db, internal/api/v1, internal/metadata, internal/architecture, tools/simklfixture
+- **Live smoke: 15/15** (`cmd/smoketest` against a running server), including a real
+  1.8 MB cover fetch
+- **Live providers**: all seven listed with real health — tmdb/omdb/trakt/llm healthy,
+  watchmode cooling_down with its actual error, simkl auth_failed, fanart unknown
+  (never called, honestly reported)
+- **Enable/disable persists across a restart**, proven live: simkl enabled → survives
+  restart → restored to disabled
+- **Full rescan**: processed=874, skipped_disc_internal=4, skipped_unidentified=4;
+  catalogue unchanged (idempotent), 0 SQLITE_BUSY, 0 failed files
+- **Integrity all zero**: 0 dup (movie,file), 0 dup titles, 0 orphan movies,
+  0 dangling versions, 0 total_versions mismatches, 0 dup assets
+- Dataset: 680 movies / 866 versions (866 complete, 865 analysed) / 10,669 assets /
+  2,410 video streams / 347 subtitles; enrichment 608 complete (89.4%), 72 partial
+
+### Real defects found by this cycle's own tests
+- **SDK asset URLs omitted `/api/v1`**, so every cover request 404'd against a server
+  serving the image fine. The httptest suite had been written from the same wrong
+  assumption and agreed with it; only the live smoke runner caught it. Fixed, and the
+  test now pins the routes the service actually registers.
+- **Simkl's actionable error was unreachable**: the friendly `client_id_failed` message
+  lived only on the movie-fetch path, but a rejected credential fails earlier on
+  `/redirect`. Fixed there; proven by driving the real client against the fixture.
+- **`/api/v1/providers` returned an empty list**, then a list with every state `unknown`,
+  because the registry was created but never populated and the health hook was nil.
+  Both closed; health is a read-only query (db.GetProviderState writes a default row,
+  which a health endpoint must never do).
+- A data race in my first registry cut (`List`/`Get` read entry state after releasing the
+  lock). Snapshotting under the lock fixed it; `-race -count=3` clean.
+
+### Open, honestly
+- Simkl live success is not claimed: the configured `client_id` is Trakt's. Local boot and
+  the client path are proven against the fixture; only the real service is untested.
+- `fcm-router` points at localhost:19280 (not running); DeepSeek primary is unaffected.
+- 72 movies are `partial`: obscure titles genuinely absent from TMDB/OMDB.
+- 1 of 866 versions is unreadable media (`ffprobe: Invalid data found`); `analyzed_at IS
+  NULL` marks it.

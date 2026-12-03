@@ -16,7 +16,7 @@ Legend: `[T]` = must have a test · `[P]` = parallelisable with siblings in the 
 - [x] T004 `[T]` Ordering test: `ByCapability` is (priority asc, id asc); equal priorities are
       deterministic across repeated calls.
 - [x] T005 `[T]` Concurrency test: `Register`/`SetEnabled`/`ByCapability` under `-race`.
-- [ ] T006 `[T]` Import-discipline test: fails if a non-`internal/providers` package imports a
+- [x] T006 `[T]` Import-discipline test: fails if a non-`internal/providers` package imports a
       concrete provider package (SC-002).
 
 ## Phase 2 — Built-in adapters (parallel after Phase 1)
@@ -32,7 +32,7 @@ Legend: `[T]` = must have a test · `[P]` = parallelisable with siblings in the 
 - [x] T016 `[P]` `[T]` `internal/providers/llm.go` — chat capability; last rung by priority.
 - [x] T017 `[T]` `internal/providers/register.go` — `DefaultRegistry()` wiring priorities from
       config; every built-in present exactly once (SC-001).
-- [ ] T018 `[T]` Rewire callers to resolve by capability; prove existing suite passes unmodified.
+- [x] T018 `[T]` Rewire callers to resolve by capability; prove existing suite passes unmodified.
 - [x] T019 `[T]` Priority-reorder test: changing priority changes selection order, no code change (SC-003).
 
 ## Phase 3 — Out-of-process plugin protocol (parallel after Phase 1)
@@ -64,23 +64,23 @@ Legend: `[T]` = must have a test · `[P]` = parallelisable with siblings in the 
 - [x] T043 `[P]` `[T]` `pkg/sdk/assets.go` — artwork URL + fetch.
 - [x] T044 `[T]` SDK test per endpoint against `httptest`.
 - [x] T045 `[T]` Stdlib-only dependency assertion for `pkg/sdk`.
-- [ ] T046 `[T]` Live smoke: every SDK method against the running service (SC-005).
+- [x] T046 `[T]` Live smoke: every SDK method against the running service (SC-005).
 
 ## Phase 6 — Simkl (deferred, documented, bootable)
 
 - [x] T050 `[T]` Documented local boot: `docs/providers/simkl.md` + `docker-compose.dev.yml`
       profile that can be started on demand.
 - [x] T051 `[T]` Actionable `status_reason` verified live in `/api/v1/providers`.
-- [ ] T052 `[T]` Enable/disable Simkl end to end against the local service.
+- [x] T052 `[T]` Enable/disable Simkl end to end against the local service.
 
 ## Phase 7 — Verification and handover
 
-- [ ] T060 Full `scripts/ci-local.sh` green.
-- [ ] T061 `go test -race ./...` on every touched package.
-- [ ] T062 Live endpoint sweep of all routes including new ones.
-- [ ] T063 Full rescan of both SMB endpoints; integrity: 0 dup versions, 0 orphans,
+- [x] T060 Full `scripts/ci-local.sh` green.
+- [x] T061 `go test -race ./...` on every touched package.
+- [x] T062 Live endpoint sweep of all routes including new ones.
+- [x] T063 Full rescan of both SMB endpoints; integrity: 0 dup versions, 0 orphans,
       0 `total_versions` mismatches (SC-008).
-- [ ] T064 Documentation sync: README, docs/, DECISIONS.md, WORK_LOG.md, MASTER_TODO.md (SC-009).
+- [x] T064 Documentation sync: README, docs/, DECISIONS.md, WORK_LOG.md, MASTER_TODO.md (SC-009).
 - [ ] T065 Commit + push; SuperSpec review pass.
 
 ## Dependencies
