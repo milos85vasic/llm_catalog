@@ -120,7 +120,7 @@ func UpsertMovieTx(tx *sql.Tx, m MovieRow) (int64, error) {
 	if err == sql.ErrNoRows {
 		res, err := tx.Exec(
 			`INSERT INTO movies (canonical_title, original_title, alternative_titles, year, tmdb_id, imdb_id, tvdb_id,
-			 plot, tagline, language, origin_country, genres, keywords, cast, crew, actors, score_imdb,
+			 plot, tagline, language, origin_country, genres, keywords, "cast", crew, actors, score_imdb,
 			 score_rotten_tomatoes, score_metacritic, score_tmdb, runtime, certification, release_dates,
 			 watch_providers, poster_path, backdrop_path, logo_path, clearart_path, discart_path,
 			 local_poster_path, local_backdrop_path, local_logo_path, local_clearart_path, local_discart_path,

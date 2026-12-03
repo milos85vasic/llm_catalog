@@ -53,8 +53,8 @@ type VersionInfo struct {
 	OverallBitrate    int64   `json:"overall_bitrate"`
 	DurationSeconds   float64 `json:"duration_seconds"`
 	Fingerprint       string  `json:"fingerprint"`
-	ProcessingStatus  string  `json:"processing_status"`
-	AnalyzedAt        string  `json:"analyzed_at"`
+	ProcessingStatus  string   `json:"processing_status"`
+	AnalyzedAt        *string  `json:"analyzed_at"`
 }
 
 // StreamInfo represents a stream in responses.
@@ -211,8 +211,8 @@ func HandleGetMovie(database *sql.DB) gin.HandlerFunc {
 		var genresJSON, keywordsJSON, castJSON, crewJSON, enrichmentSourcesJSON string
 		err = database.QueryRow(
 			`SELECT id, canonical_title, original_title, year, tmdb_id, imdb_id, plot, tagline,
-			 language, genres, keywords, cast, crew, actors, score_imdb, score_rotten_tomatoes,
-			 score_metacritic, score_tmdb, runtime, certification, release_date, poster_path,
+			 language, genres, keywords, "cast", crew, actors, score_imdb, score_rotten_tomatoes,
+			 score_metacritic, score_tmdb, runtime, certification, release_dates, poster_path,
 			 backdrop_path, logo_path, clearart_path, discart_path, total_versions,
 			 enrichment_status, enrichment_version, last_enriched_at, enrichment_sources
 			 FROM movies WHERE id = ?`,
