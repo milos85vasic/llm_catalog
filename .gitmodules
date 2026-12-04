@@ -4,3 +4,6 @@
 [submodule "submodules/simkl-service"]
 	path = submodules/simkl-service
 	url = git@github.com:milos85vasic/simkl-service.git
+[submodule "submodules/superspec"]
+	path = submodules/superspec
+	url = git@github.com:WangX0111/superspec.git

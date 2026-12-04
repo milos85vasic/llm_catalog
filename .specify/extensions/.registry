@@ -8,7 +8,7 @@
       "enabled": true,
       "priority": 10,
       "registered_commands": {
-        "claude": [
+        "pi": [
           "speckit.superspec.status",
           "speckit.superspec.brainstorm",
           "speckit.superspec.tasks",
@@ -17,7 +17,7 @@
         ]
       },
       "registered_skills": [],
-      "installed_at": "2026-12-03T19:42:33.626172+00:00"
+      "installed_at": "2026-12-04T09:40:05.309459+00:00"
     }
   }
 }
