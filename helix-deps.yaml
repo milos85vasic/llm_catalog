@@ -1,0 +1,16 @@
+# helix-deps.yaml - constitution 11.4.31 Submodule-Dependency Manifest
+# GENERATED SKELETON by verify_helix_deps_manifests.sh --scaffold. Every 'why' (and any
+# UNKNOWN-pin-me ref) is a placeholder the verifier REJECTS until a human writes the real value
+# (11.4.6: never guess). Then run: verify_helix_deps_manifests.sh --validate-file helix-deps.yaml
+# Guide: constitution/docs/guides/dependency_manifest_user_guide.md
+# NOTE: submodules/constitution is the constitution hub - inherited by reference, never listed here
+
+schema_version: 1
+
+deps: []
+
+transitive_handling:
+  recursive: true
+  conflict_resolution: operator-required
+
+language_specific_subtree: false
